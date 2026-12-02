@@ -105,43 +105,6 @@ function install_vulkan_wrapper_driver() {
 	fi
 }
 
-# Turnip + Fryzek's KGSL, one package with the native adreno vulkan driver and
-# the native adreno opengl driver in it
-function install_freedreno_kgsl_driver() {
-	FREEDRENO_KGSL_VERSION="26.3.0"
-	local release_tag="freedreno-kgsl-${FREEDRENO_KGSL_VERSION}"
-	local freedreno_pkg_file_name="pkg_mesa-vulkan-icd-freedreno-${FREEDRENO_KGSL_VERSION}-${termux_arch}.zip"
-	local freedreno_deb_file_name="debs_mesa-vulkan-icd-freedreno_${FREEDRENO_KGSL_VERSION}_${termux_arch}.zip"
-	local base_url="https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/download/${release_tag}"
-
-	if [[ "$termux_arch" != "aarch64" && "$termux_arch" != "arm" ]]; then
-		print_failed "Turnip + Fryzek's KGSL isn't supported on your device"
-		return 1
-	fi
-
-	print_msg "${BOLD}Installing Turnip + Fryzek's KGSL..."
-	if [[ "$PACKAGE_MANAGER" == "pacman" ]]; then
-		cd "$TMPDIR" || return 1
-		check_and_create_directory "pkg_fryzek_install"
-		cd pkg_fryzek_install || return 1
-		download_and_extract "${base_url}/${freedreno_pkg_file_name}" || return 1
-		pacman -Syu --noconfirm
-		pacman -U --noconfirm ./*.pkg.tar.xz
-		cd "$TMPDIR" || return 1
-		check_and_delete "pkg_fryzek_install"
-	else
-		cd "$TMPDIR" || return 1
-		check_and_create_directory "deb_fryzek_install"
-		cd deb_fryzek_install || return 1
-		download_and_extract "${base_url}/${freedreno_deb_file_name}" || return 1
-		dpkg --configure -a
-		apt --fix-broken install -y
-		apt install --allow-downgrades -y ./*.deb
-		cd "$TMPDIR" || return 1
-		check_and_delete "deb_fryzek_install"
-	fi
-}
-
 function hw_install_required_packages() {
 	banner
 	print_msg "Remove old driver packages and files if installed..."
@@ -152,7 +115,7 @@ function hw_install_required_packages() {
 	check_and_delete "$TERMUX_PREFIX/share/vulkan/icd.d/wrapper_icd.armv7.json"
 	check_and_delete "$TERMUX_PREFIX/lib/libadrenotools.so $TERMUX_PREFIX/lib/libfile_redirect_hook.so $TERMUX_PREFIX/lib/libgsl_alloc_hook.so $TERMUX_PREFIX/lib/libhook_impl.so $TERMUX_PREFIX/lib/libmain_hook.so $TERMUX_PREFIX/lib/libvulkan_wrapper.so"
 	# will remove pipetto-crypto-vulkan-wrapper-android in future
-	package_check_and_remove "vulkan-wrapper-android pipetto-crypto-vulkan-wrapper-android pipetto-crypto-vulkan-icd-wrapper virglrenderer virglrenderer-android angle-android mesa-vulkan-icd-freedreno mesa-zink-vulkan-icd-freedreno"
+	package_check_and_remove "vulkan-wrapper-android pipetto-crypto-vulkan-wrapper-android pipetto-crypto-vulkan-icd-wrapper virglrenderer virglrenderer-android angle-android mesa-vulkan-icd-freedreno mesa-zink-vulkan-icd-freedreno mfac-mesa"
 
 	case "$exp_termux_vulkan_hw_answer" in
 	"vulkan_wrapper_android")
@@ -177,7 +140,9 @@ function hw_install_required_packages() {
 		fi
 		;;
 	"freedreno_kgsl")
-		install_freedreno_kgsl_driver
+		# installing tur-repo again to make sure it installed
+		# if for some reason during a change_hw user have removed the tur-repo
+		package_install_and_check "tur-repo mfac-mesa"
 		;;
 	"skip")
 		print_msg "No vulkan driver will be installed, opengl will come from virgl..."
