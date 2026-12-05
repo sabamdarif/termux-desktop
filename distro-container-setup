@@ -608,10 +608,14 @@ function add_installer_common() {
 		  printf '%s' "\$args"
 		}
 		if [ "\$#" -eq 0 ]; then
+		    vsouchi_args=()
+		    if start_vsouchi && cp "\$TERMUX_HOME/.vsouchi/libvsouchi-glibc.so" "\${TMPDIR:-\$TERMUX_PREFIX/tmp}/libvsouchi-glibc.so"; then
+		        vsouchi_args=(--env VDEV_PATH=/tmp/vdev --env LD_PRELOAD=/tmp/libvsouchi-glibc.so)
+		    fi
 		    if [ "\$PWD" = "$TERMUX_HOME" ]; then
-		        ${selected_distro_type}-distro login \$(usb_bind_args) --user "$final_user_name" "$selected_distro" --shared-tmp $termux_home_link
+		        env -u LD_PRELOAD "${selected_distro_type}-distro" login \$(usb_bind_args) --user "$final_user_name" "$selected_distro" --shared-tmp $termux_home_link "\${vsouchi_args[@]}"
 		    else
-		        ${selected_distro_type}-distro login \$(usb_bind_args) --user "$final_user_name" "$selected_distro" --shared-tmp --work-dir "\$PWD" $termux_home_link
+		        env -u LD_PRELOAD "${selected_distro_type}-distro" login \$(usb_bind_args) --user "$final_user_name" "$selected_distro" --shared-tmp --work-dir "\$PWD" $termux_home_link "\${vsouchi_args[@]}"
 		    fi
 
 		    check_and_create_directory "$TERMUX_PREFIX/share/applications/pd_added"
@@ -1866,7 +1870,11 @@ function distro_app_launch_setup() {
 				  gpu_env="env \$selected_pd_hw_method"
 				fi
 
-				"${selected_distro_type}"-distro login \$(usb_bind_args) \$user_arg "$selected_distro" --shared-tmp $termux_home_link -- env DISPLAY=\$(echo \$DISPLAY) XDG_RUNTIME_DIR=\${TMPDIR} \$gpu_env sh -lc 'umask 022; exec "\$@"' _ "\${args[@]}"
+				vsouchi_args=()
+				if start_vsouchi && cp "\$TERMUX_HOME/.vsouchi/libvsouchi-glibc.so" "\${TMPDIR:-\$TERMUX_PREFIX/tmp}/libvsouchi-glibc.so"; then
+				    vsouchi_args=(--env VDEV_PATH=/tmp/vdev --env LD_PRELOAD=/tmp/libvsouchi-glibc.so)
+				fi
+				env -u LD_PRELOAD "${selected_distro_type}-distro" login \$(usb_bind_args) \$user_arg "$selected_distro" --shared-tmp $termux_home_link "\${vsouchi_args[@]}" -- env DISPLAY=\$(echo \$DISPLAY) XDG_RUNTIME_DIR=\${TMPDIR} \$gpu_env sh -lc 'umask 022; exec "\$@"' _ "\${args[@]}"
 			EOF
 		else
 			cat <<-EOF >>"$TERMUX_PREFIX/bin/pdrun"
@@ -1915,7 +1923,11 @@ function distro_app_launch_setup() {
 				  gpu_env="env \$selected_pd_hw_method"
 				fi
 
-				"${selected_distro_type}"-distro login \$(usb_bind_args) \$user_arg "$selected_distro" --shared-tmp $termux_home_link -- env DISPLAY=\$(echo \$DISPLAY) XDG_RUNTIME_DIR=\${TMPDIR} \$gpu_env sh -lc 'umask 022; exec "\$@"' _ "\${args[@]}"
+				vsouchi_args=()
+				if start_vsouchi && cp "\$TERMUX_HOME/.vsouchi/libvsouchi-glibc.so" "\${TMPDIR:-\$TERMUX_PREFIX/tmp}/libvsouchi-glibc.so"; then
+				    vsouchi_args=(--env VDEV_PATH=/tmp/vdev --env LD_PRELOAD=/tmp/libvsouchi-glibc.so)
+				fi
+				env -u LD_PRELOAD "${selected_distro_type}-distro" login \$(usb_bind_args) \$user_arg "$selected_distro" --shared-tmp $termux_home_link "\${vsouchi_args[@]}" -- env DISPLAY=\$(echo \$DISPLAY) XDG_RUNTIME_DIR=\${TMPDIR} \$gpu_env sh -lc 'umask 022; exec "\$@"' _ "\${args[@]}"
 			EOF
 		fi
 
@@ -2006,7 +2018,11 @@ function distro_app_launch_setup() {
 					echo "${G}Usage: pdrun COMMAND${NC}"
 				;;
 				*)
-				"${selected_distro_type}"-distro login \$(usb_bind_args) --user "$final_user_name" "$selected_distro" --shared-tmp $termux_home_link -- env DISPLAY=\$(echo \$DISPLAY) XDG_RUNTIME_DIR=\${TMPDIR} sh -lc 'umask 022; exec "\$@"' _ "\$@"
+				vsouchi_args=()
+				if start_vsouchi && cp "\$TERMUX_HOME/.vsouchi/libvsouchi-glibc.so" "\${TMPDIR:-\$TERMUX_PREFIX/tmp}/libvsouchi-glibc.so"; then
+				    vsouchi_args=(--env VDEV_PATH=/tmp/vdev --env LD_PRELOAD=/tmp/libvsouchi-glibc.so)
+				fi
+				env -u LD_PRELOAD "${selected_distro_type}-distro" login \$(usb_bind_args) --user "$final_user_name" "$selected_distro" --shared-tmp $termux_home_link "\${vsouchi_args[@]}" -- env DISPLAY=\$(echo \$DISPLAY) XDG_RUNTIME_DIR=\${TMPDIR} sh -lc 'umask 022; exec "\$@"' _ "\$@"
 				;;
 				esac
 			EOF
@@ -2015,7 +2031,11 @@ function distro_app_launch_setup() {
 				xhost + > /dev/null 2>&1
 				case \$1 in
 				--root)
-				"${selected_distro_type}"-distro login \$(usb_bind_args) --user root "$selected_distro" --shared-tmp $termux_home_link -- env DISPLAY=\$(echo \$DISPLAY) XDG_RUNTIME_DIR=\${TMPDIR} sh -lc 'umask 022; exec "\$@"' _ "\${@:2}"
+				vsouchi_args=()
+				if start_vsouchi && cp "\$TERMUX_HOME/.vsouchi/libvsouchi-glibc.so" "\${TMPDIR:-\$TERMUX_PREFIX/tmp}/libvsouchi-glibc.so"; then
+				    vsouchi_args=(--env VDEV_PATH=/tmp/vdev --env LD_PRELOAD=/tmp/libvsouchi-glibc.so)
+				fi
+				env -u LD_PRELOAD "${selected_distro_type}-distro" login \$(usb_bind_args) --user root "$selected_distro" --shared-tmp $termux_home_link "\${vsouchi_args[@]}" -- env DISPLAY=\$(echo \$DISPLAY) XDG_RUNTIME_DIR=\${TMPDIR} sh -lc 'umask 022; exec "\$@"' _ "\${@:2}"
 				;;
 				--help|-h)
 					cat <<HELP_EOF
@@ -2026,7 +2046,11 @@ function distro_app_launch_setup() {
 					HELP_EOF
 				;;
 				*)
-				"${selected_distro_type}"-distro login \$(usb_bind_args) --user "$final_user_name" "$selected_distro" --shared-tmp $termux_home_link -- env DISPLAY=\$(echo \$DISPLAY) XDG_RUNTIME_DIR=\${TMPDIR} sh -lc 'umask 022; exec "\$@"' _ "\$@"
+				vsouchi_args=()
+				if start_vsouchi && cp "\$TERMUX_HOME/.vsouchi/libvsouchi-glibc.so" "\${TMPDIR:-\$TERMUX_PREFIX/tmp}/libvsouchi-glibc.so"; then
+				    vsouchi_args=(--env VDEV_PATH=/tmp/vdev --env LD_PRELOAD=/tmp/libvsouchi-glibc.so)
+				fi
+				env -u LD_PRELOAD "${selected_distro_type}-distro" login \$(usb_bind_args) --user "$final_user_name" "$selected_distro" --shared-tmp $termux_home_link "\${vsouchi_args[@]}" -- env DISPLAY=\$(echo \$DISPLAY) XDG_RUNTIME_DIR=\${TMPDIR} sh -lc 'umask 022; exec "\$@"' _ "\$@"
 				;;
 				esac
 			EOF

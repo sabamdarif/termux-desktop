@@ -32,6 +32,7 @@
     - [PACMAN](https://youtu.be/ditNvG5Nxj0) (pacman may be buggy, not well tested)
 - :shopping: **App Store:** An appstore to install apps
 - :package: **Container** It lets you use a proot/chroot distro as a container to install more apps than Termux normally supports
+- :camera: **Camera Support:** [vSouchi](/docs/vsouchi.md) exposes Android cameras as `/dev/video0` on aarch64 devices
 - And a lot more, try it
 
 ---
@@ -54,16 +55,17 @@
 > **This Only Works On Termux From GitHub Or F-Droid.**
 > **Avoid using Termux from Google Play that doesn't work due to API limitations.**
 
-|      Component      | Requirement |                                                                               Download                                                                                |
-| :-----------------: | :---------: | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------: |
-| **Android Version** |    8.0+     |                                                                                                                                                                       |
-|     **Termux**      |   Latest    |                             [GitHub](https://github.com/termux/termux-app/releases) • [F-Droid](https://f-droid.org/packages/com.termux/)                             |
-|   **Termux:X11**    |   Latest    |                                                        [GitHub](https://github.com/termux/termux-x11/releases)                                                        |
-|   **Termux-API**    |   Latest    |                                                        [GitHub](https://github.com/termux/termux-api/releases)                                                        |
-|       **RAM**       |    3GB+     |                                                                                                                                                                       |
-|     **Storage**     |    3-4GB    |
-|    **Internet**     |   1.5-2GB   |                                                                                                                                                                       |
-|   **VNC Viewer**    |  Optional   | [RealVNC](https://play.google.com/store/apps/details?id=com.realvnc.viewer.android) • [NetHunter Kex](https://store.nethunter.com/packages/com.offsec.nethunter.kex/) |
+|      Component      | Requirement  |                                                                               Download                                                                                |
+| :-----------------: | :----------: | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------: |
+| **Android Version** |     8.0+     |                                                                                                                                                                       |
+|     **Termux**      |    Latest    |                             [GitHub](https://github.com/termux/termux-app/releases) • [F-Droid](https://f-droid.org/packages/com.termux/)                             |
+|   **Termux:X11**    |    Latest    |                                                        [GitHub](https://github.com/termux/termux-x11/releases)                                                        |
+|   **Termux-API**    |    Latest    |                                                        [GitHub](https://github.com/termux/termux-api/releases)                                                        |
+|     **vSouchi**     | aarch64 only |                                                   [GitHub](https://github.com/lumaparallax/vsouchi/releases/latest)                                                   |
+|       **RAM**       |     3GB+     |                                                                                                                                                                       |
+|     **Storage**     |    3-4GB     |
+|    **Internet**     |   1.5-2GB    |                                                                                                                                                                       |
+|   **VNC Viewer**    |   Optional   | [RealVNC](https://play.google.com/store/apps/details?id=com.realvnc.viewer.android) • [NetHunter Kex](https://store.nethunter.com/packages/com.offsec.nethunter.kex/) |
 
 ### 2. Currently supported Desktop Environments and Window Managers:
 

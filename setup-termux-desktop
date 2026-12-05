@@ -75,6 +75,7 @@ readonly LATEST_APPSTORE_VERSION="1.2.0"
 CALL_FROM_CHANGE_DISTRO=false
 CALL_FROM_CHANGE_STYLE=false
 IS_TERMUX_API_INSTALLED=false
+IS_VSOUCHI_INSTALLED=false
 LITE_MODE="${LITE,,}"
 #########################################################################
 #
@@ -1651,6 +1652,17 @@ function question_enable_mic() {
 	confirmation_y_or_n "Do you want to enable microphone access" enable_mic
 }
 
+function question_enable_vsouchi() {
+	if [[ "$termux_arch" != "aarch64" ]]; then
+		enable_vsouchi=n
+		return 0
+	fi
+	banner
+	print_msg "vSouchi exposes your Android cameras as /dev/video0 without root."
+	print_msg "Install its Android APK first: https://github.com/lumaparallax/vsouchi/releases/latest"
+	confirmation_y_or_n "Do you want to enable camera support using vSouchi" enable_vsouchi
+}
+
 function question_distro_add_answer() {
 	banner
 	print_msg "Linux Distro Container:- ${NC}
@@ -1680,6 +1692,7 @@ function questions_setup_manual() {
 	question_gui_mode
 	question_de_on_startup
 	question_enable_mic
+	question_enable_vsouchi
 	question_distro_add_answer
 }
 
@@ -2324,6 +2337,7 @@ function print_conf_info() {
 	echo "   • GUI Access: ${gui_mode_name}"
 	echo "   • Auto-start: ${autostart_value}"
 	echo "   • Microphone Enabled: ${is_mic_enabled}"
+	echo "   • vSouchi Camera Support: ${enable_vsouchi}"
 	sleep 0.015
 
 	echo "${G}Applications${NC}"
@@ -2802,6 +2816,18 @@ function check_system_requirements() {
 				((errors++))
 			fi
 		fi
+		if [[ "$termux_arch" == "aarch64" && "${enable_vsouchi}" == "y" ]]; then
+			is_vsouchi_app_installed || true
+			if [[ "$IS_VSOUCHI_INSTALLED" == true ]]; then
+				print_success "vSouchi: ${NC}Installed"
+			else
+				print_failed "vSouchi (Optional): ${NC}Not Installed"
+				print_msg "Install vSouchi:- ${NC}https://github.com/lumaparallax/vsouchi/releases/latest/download/vsouchi-arm64-v8a.apk"
+				((errors++))
+			fi
+		elif [[ "$termux_arch" != "aarch64" ]]; then
+			print_msg "vSouchi: ${NC}Skipped, requires aarch64"
+		fi
 		echo " "
 		if [[ $errors -eq 0 ]]; then
 			print_success "All system requirements met!"
@@ -3275,6 +3301,103 @@ function setup_necessary_permissions() {
 
 #########################################################################
 #
+# vSouchi Camera Support
+#
+#########################################################################
+
+function is_vsouchi_app_installed() {
+	local package_name="io.github.lumaparallax.vsouchi"
+	IS_VSOUCHI_INSTALLED=false
+	if cmd package list packages --user 0 -e 2>/dev/null | grep -Fxq "package:$package_name"; then
+		IS_VSOUCHI_INSTALLED=true
+		return 0
+	fi
+	if pm list packages -e 2>/dev/null | grep -Fxq "package:$package_name"; then
+		IS_VSOUCHI_INSTALLED=true
+		return 0
+	fi
+	return 1
+}
+
+function setup_vsouchi() {
+	enable_vsouchi="${enable_vsouchi:-y}"
+	if [[ "$enable_vsouchi" != "y" ]]; then
+		print_to_config "enable_vsouchi" "n"
+		return 0
+	fi
+	if [[ "$termux_arch" != "aarch64" ]]; then
+		print_warn "Skipping vSouchi: only aarch64 is supported."
+		enable_vsouchi=n
+		print_to_config "enable_vsouchi"
+		return 0
+	fi
+	# Recheck here as the APK may have been installed after the requirements check.
+	is_vsouchi_app_installed || true
+	if [[ "$IS_VSOUCHI_INSTALLED" != true ]]; then
+		print_warn "vSouchi APK is not installed. Preparing its runtime; the desktop can still launch without camera support."
+		print_msg "Install vSouchi:- https://github.com/lumaparallax/vsouchi/releases/latest/download/vsouchi-arm64-v8a.apk"
+	fi
+	local vsouchi_dir="$TERMUX_HOME/.vsouchi"
+	local bundle_files=(vsouchi.sh classLoader.apk libvsouchi.so libvsouchi-glibc.so)
+	local bundle_file needs_download=false
+	for bundle_file in "${bundle_files[@]}"; do
+		[[ -s "$vsouchi_dir/$bundle_file" ]] || needs_download=true
+	done
+	if [[ "$needs_download" == true ]]; then
+		local staging_dir
+		if ! staging_dir=$(mktemp -d "${TMPDIR:-$TERMUX_PREFIX/tmp}/vsouchi.XXXXXX") || ! (
+			download_and_extract "https://github.com/lumaparallax/vsouchi/releases/latest/download/vsouchi-aarch64.tar.gz" "$staging_dir" || true
+			for bundle_file in "${bundle_files[@]}"; do
+				[[ -s "$staging_dir/$bundle_file" ]] || exit 1
+			done
+			check_and_create_directory "$vsouchi_dir" || exit 1
+			for bundle_file in "${bundle_files[@]}"; do
+				cp -f "$staging_dir/$bundle_file" "$vsouchi_dir/$bundle_file" || exit 1
+			done
+		); then
+			enable_vsouchi=n
+		fi
+		[[ -n "$staging_dir" ]] && check_and_delete "$staging_dir"
+	fi
+	if [[ "$enable_vsouchi" != "y" ]] || ! chmod +x "$vsouchi_dir/vsouchi.sh"; then
+		print_warn "Could not configure vSouchi support; continuing without it."
+		enable_vsouchi=n
+		print_to_config "enable_vsouchi"
+		return 0
+	fi
+	print_to_config "enable_vsouchi"
+	print_success "vSouchi camera support configured."
+	print_msg "Grant camera permission when vSouchi first starts, or in Android App Info / Settings."
+	print_msg "If frames stall, disable battery optimizations for the vSouchi app."
+	sleep 1
+}
+
+function start_vsouchi() {
+	[[ -f "$CONFIG_FILE" ]] && grep -q '^enable_vsouchi=y$' "$CONFIG_FILE" || return 1
+	[[ "$(uname -m)" == "aarch64" ]] || return 1
+	local vsouchi_dir="$TERMUX_HOME/.vsouchi"
+	[[ -x "$vsouchi_dir/vsouchi.sh" && -s "$vsouchi_dir/classLoader.apk" && -s "$vsouchi_dir/libvsouchi.so" ]] || return 1
+	is_vsouchi_app_installed || true
+	if [[ "$IS_VSOUCHI_INSTALLED" != true ]]; then
+		print_warn "vSouchi APK is missing; camera support is unavailable."
+		return 1
+	fi
+	if ! pgrep -x vsouchi >/dev/null 2>&1; then
+		"$vsouchi_dir/vsouchi.sh" >"$TERMUX_HOME/.vsouchi/vsouchi.log" 2>&1 &
+	fi
+}
+
+function start_vsouchi_session() {
+	start_vsouchi || return 1
+	local shim="$TERMUX_HOME/.vsouchi/libvsouchi.so"
+	case ":${LD_PRELOAD:-}:" in
+	*":$shim:"*) ;;
+	*) export LD_PRELOAD="$shim${LD_PRELOAD:+:$LD_PRELOAD}" ;;
+	esac
+}
+
+#########################################################################
+#
 # Hardware Acceleration Setup
 #
 #########################################################################
@@ -3501,6 +3624,7 @@ function setup_vncstart_cmd() {
 			            echo "[☓] Invalid option: \$1"
 			            show_vncstart_help
 			        else
+			            start_vsouchi_session || true
 			            env XDG_CONFIG_DIRS=$TERMUX_PREFIX/etc/xdg vncserver
 			        fi
 			        ;;
@@ -3567,6 +3691,7 @@ function setup_vncstart_cmd() {
 
 			case \$1 in
 			    --nogpu)
+			        start_vsouchi_session || true
 			        env XDG_CONFIG_DIRS=$TERMUX_PREFIX/etc/xdg LIBGL_ALWAYS_SOFTWARE=1 MESA_LOADER_DRIVER_OVERRIDE=llvmpipe GALLIUM_DRIVER=llvmpipe vncserver
 			        ;;
 			    --help|-h)
@@ -3581,6 +3706,7 @@ function setup_vncstart_cmd() {
 			            if [[ -n "\${initialize_server_cmd// /}" ]]; then
 							eval "\$initialize_server_cmd" &
 						fi
+			            start_vsouchi_session || true
 			            env XDG_CONFIG_DIRS=$TERMUX_PREFIX/etc/xdg vncserver
 			        fi
 			        ;;
@@ -3981,6 +4107,7 @@ function setup_tx11start_cmd() {
 			    fi
 
 			    # Start the desktop environment
+			    start_vsouchi_session || true
 			    if \$use_debug; then
 			      env DISPLAY=:${display_number} XDG_CONFIG_DIRS=$TERMUX_PREFIX/etc/xdg dbus-launch --exit-with-session \$de_startup &
 			    else
@@ -4174,6 +4301,7 @@ function setup_tx11start_cmd() {
 			    fi
 
 			    # Start the desktop environment
+			    start_vsouchi_session || true
 			    if \$use_debug; then
 			      env DISPLAY=:${display_number} XDG_CONFIG_DIRS=$TERMUX_PREFIX/etc/xdg dbus-launch --exit-with-session \$de_startup &
 			    else
@@ -4356,6 +4484,7 @@ function gui_termux_x11() {
 		    pactl load-module module-sles-source >/dev/null 2>&1
 		    export XDG_RUNTIME_DIR=$TERMUX_PREFIX/tmp
 		    mkdir -p "\$XDG_RUNTIME_DIR"
+		    start_vsouchi_session || true
 		    env DISPLAY=\${given_ip}:\${display_port} XDG_CONFIG_DIRS=$TERMUX_PREFIX/etc/xdg dbus-launch --exit-with-session $de_startup
 		}
 
@@ -4437,6 +4566,7 @@ function gui_both() {
 		    pactl load-module module-sles-source >/dev/null 2>&1
 		    export XDG_RUNTIME_DIR=$TERMUX_PREFIX/tmp
 		    mkdir -p "\$XDG_RUNTIME_DIR"
+		    start_vsouchi_session || true
 		    env DISPLAY=\${given_ip}:\${display_port} XDG_CONFIG_DIRS=$TERMUX_PREFIX/etc/xdg dbus-launch --exit-with-session $de_startup &
 		}
 
@@ -5288,6 +5418,7 @@ function add_common_function() {
 		readonly TERMUX_DESKTOP_PATH="$TERMUX_DESKTOP_PATH"
 		readonly CONFIG_FILE="$CONFIG_FILE"
 		readonly LOG_FILE="$LOG_FILE"
+		IS_VSOUCHI_INSTALLED=false
 		LITE_MODE="$LITE_MODE"
 		#########################################################################
 		#
@@ -5303,7 +5434,7 @@ function add_common_function() {
 		NC="$NC"
 		BOLD="$BOLD"
 	EOF
-	typeset -f check_termux log_debug print_success print_failed print_warn print_msg wait_for_keypress check_and_create_directory check_and_delete check_and_backup download_file check_and_restore detect_package_manager package_install_and_check install_package_with_retry package_check_and_remove remove_package_with_retry get_file_name_number extract_zip_with_progress extract_archive download_and_extract count_subfolders confirmation_y_or_n get_latest_release install_font_for_style select_an_option read_conf print_to_config >>"$TERMUX_PREFIX/etc/termux-desktop/common_functions"
+	typeset -f check_termux log_debug print_success print_failed print_warn print_msg wait_for_keypress check_and_create_directory check_and_delete check_and_backup download_file check_and_restore detect_package_manager package_install_and_check install_package_with_retry package_check_and_remove remove_package_with_retry get_file_name_number extract_zip_with_progress extract_archive download_and_extract count_subfolders confirmation_y_or_n get_latest_release install_font_for_style select_an_option read_conf print_to_config is_vsouchi_app_installed start_vsouchi start_vsouchi_session >>"$TERMUX_PREFIX/etc/termux-desktop/common_functions"
 	chmod +x "$TERMUX_PREFIX/etc/termux-desktop/common_functions"
 }
 
@@ -6323,6 +6454,7 @@ function install_termux_desktop() {
 	ext_wall_setup
 	banner
 	add_common_function
+	setup_vsouchi
 	distro_container_setup
 	gui_launcher
 	terminal_utility_setup
