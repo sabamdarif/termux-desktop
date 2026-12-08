@@ -280,6 +280,13 @@ function setup_hw_environment_variables() {
 		print_to_config "pd_hw_answer"
 	fi
 
+	setup_de_specific_environment_variables
+}
+
+function setup_de_specific_environment_variables() {
+	if [[ "$enable_hw_acc" == "y" && "$termux_hw_answer" != "skip" && "$de_name" == "cinnamon" ]]; then
+		set_to_export+=" COGL_DRIVER=gles2"
+	fi
 }
 
 function setup_gpu_specific_environment_variables() {

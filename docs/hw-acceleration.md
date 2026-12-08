@@ -147,6 +147,10 @@ Run the following command to change drivers:
 setup-termux-desktop --change hw
 ```
 
+When Cinnamon is the configured desktop and OpenGL hardware acceleration is
+enabled, `COGL_DRIVER=gles2` is appended to `set_to_export` for the generated
+`tx11start` and `vncstart` launchers.
+
 ---
 
 # :chart_with_upwards_trend: Performance Results
