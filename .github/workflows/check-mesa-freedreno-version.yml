@@ -52,7 +52,7 @@ jobs:
                     exit 1
                   fi
 
-                  echo "old_version=$old_version" >> $GITHUB_OUTPUT
+                  echo "old_version=$old_version" >> "$GITHUB_OUTPUT"
                   echo "Current mesa freedreno version: $old_version"
               env:
                   GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -74,8 +74,10 @@ jobs:
                     exit 1
                   fi
 
-                  echo "latest_tag=$latest_tag" >> $GITHUB_OUTPUT
-                  echo "latest_version=${latest_tag#mesa-}" >> $GITHUB_OUTPUT
+                  {
+                    echo "latest_tag=$latest_tag"
+                    echo "latest_version=${latest_tag#mesa-}"
+                  } >> "$GITHUB_OUTPUT"
                   echo "Latest upstream tag: $latest_tag"
               env:
                   GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -89,15 +91,15 @@ jobs:
                   echo "Comparing versions: $old_version vs $latest_version"
 
                   if [ "$old_version" = "$latest_version" ]; then
-                    echo "need_update=false" >> $GITHUB_OUTPUT
+                    echo "need_update=false" >> "$GITHUB_OUTPUT"
                     echo "Versions are the same, no update needed"
                   elif printf '%s\n%s\n' "$old_version" "$latest_version" | sort -V -C; then
                     # sort -V -C succeeds when the input is already ascending, and
                     # equality was handled above, so old_version < latest_version
-                    echo "need_update=true" >> $GITHUB_OUTPUT
+                    echo "need_update=true" >> "$GITHUB_OUTPUT"
                     echo "Update needed: $old_version -> $latest_version"
                   else
-                    echo "need_update=false" >> $GITHUB_OUTPUT
+                    echo "need_update=false" >> "$GITHUB_OUTPUT"
                     echo "Current version ($old_version) is newer than latest ($latest_version), no update needed"
                   fi
 

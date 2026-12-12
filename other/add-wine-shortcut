@@ -23,6 +23,8 @@ function check_termux() {
 	fi
 }
 
+# The installer sets installed_wine before sourcing this script.
+# shellcheck disable=SC2154
 if [[ "$installed_wine" == "stock" ]]; then
 	wine_cmd="wine-stable"
 elif [[ "$installed_wine" == "wine_hangover" ]]; then

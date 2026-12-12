@@ -391,7 +391,7 @@ function detect_package_manager() {
 # will check if the package is already installed or not, if it installed then reinstall and print success/failed message
 function package_install_and_check() {
 	log_debug "Starting package installation for: $*"
-	local packs_list
+	local packs_list result=0
 	# Properly splits on spaces
 	IFS=' ' read -r -a packs_list <<<"$*"
 
@@ -404,10 +404,10 @@ function package_install_and_check() {
 				log_debug "matched packages: ${C}$packages"
 
 				for package in $packages; do
-					install_package_with_retry "$package" "pacman"
+					install_package_with_retry "$package" "pacman" || result=1
 				done
 			else
-				install_package_with_retry "$package_name" "pacman"
+				install_package_with_retry "$package_name" "pacman" || result=1
 			fi
 		done
 	else
@@ -419,13 +419,14 @@ function package_install_and_check() {
 				log_debug "matched packages: $packages"
 
 				for package in $packages; do
-					install_package_with_retry "$package" "apt"
+					install_package_with_retry "$package" "apt" || result=1
 				done
 			else
-				install_package_with_retry "$package_name" "apt"
+				install_package_with_retry "$package_name" "apt" || result=1
 			fi
 		done
 	fi
+	return "$result"
 }
 
 # Helper function for package_install_and_check
@@ -455,7 +456,7 @@ function install_package_with_retry() {
 			print_msg "Installing package: ${C}$package"
 			apt install "$package" -y 2>/dev/null
 
-			if dpkg -s "$package" >/dev/null 2>&1; then
+			if [[ "$(dpkg-query -W -f='${Status}' "$package" 2>/dev/null)" == "install ok installed" ]]; then
 				print_success "Successfully install package: ${C}$package"
 				install_success=true
 			else
@@ -467,6 +468,7 @@ function install_package_with_retry() {
 			fi
 		fi
 	done
+	[[ "$install_success" == true ]]
 }
 
 # will check the package is installed or not then remove it
@@ -844,7 +846,7 @@ function is_valid_hw_answer() {
 	case "$var_name" in
 	"exp_termux_vulkan_hw_answer")
 		case "$value" in
-		vulkan_wrapper_android | vulkan_wrapper_android_pipetto_crypto | mesa_freedreno | freedreno_kgsl | skip)
+		vulkan_wrapper_android | vulkan_wrapper_android_pipetto_crypto | mesa_freedreno | freedreno_kgsl | panvk_kbase | skip)
 			return 0
 			;;
 		esac
@@ -858,7 +860,7 @@ function is_valid_hw_answer() {
 		;;
 	"pd_hw_answer")
 		case "$value" in
-		virgl | turnip | freedreno_kgsl)
+		virgl | turnip | freedreno_kgsl | panvk_kbase)
 			return 0
 			;;
 		esac
@@ -1739,7 +1741,21 @@ function setup_device_gpu_model() {
 # NOTE: when the termux side selection already decides what the distro should
 # use then it get derived here, it doesn't ask the same thing again
 function distro_hw_questions() {
+	local pd_hw_answer_num
 	if [[ "$distro_add_answer" != "y" ]]; then
+		return 0
+	fi
+
+	if [[ "$GPU_NAME" == mali || -c /dev/mali0 ]]; then
+		banner
+		print_msg "${BOLD}Select Hardware Acceleration Driver For Linux Container"
+		echo "${Y}1. VirGL (OpenGL Passthrough)${NC}"
+		echo "${Y}2. PanVK-kbase (Experimental Mali Vulkan with guest Zink when available)${NC}"
+		select_an_option 2 1 pd_hw_answer_num
+		case "$pd_hw_answer_num" in
+		1) pd_hw_answer="virgl" ;;
+		2) pd_hw_answer="panvk_kbase" ;;
+		esac
 		return 0
 	fi
 
@@ -1786,6 +1802,7 @@ function distro_hw_questions() {
 # hardware accelrration related questions
 #NOTE: this get called first in hw_questions function
 function exp_vulkan_support() {
+	local option_count=5
 	print_msg "${BOLD}First Read This"
 	echo
 	print_msg "${B}This:- https://github.com/${REPO_OWNER}/${REPO_NAME}/blob/$REPO_BRANCH_MAIN/docs/hw-acceleration.md"
@@ -1810,7 +1827,12 @@ function exp_vulkan_support() {
 	echo
 	echo "${Y}5. Skip (No Vulkan Driver, OpenGL Only)${NC}"
 	echo
-	select_an_option 5 1 exp_termux_vulkan_hw_answer_num
+	if [[ "$GPU_NAME" == mali || -c /dev/mali0 ]]; then
+		echo "${Y}6. PanVK-kbase (Experimental Native Mali Vulkan Driver)${NC}"
+		echo
+		option_count=6
+	fi
+	select_an_option "$option_count" 1 exp_termux_vulkan_hw_answer_num
 
 	# set gpu api name
 	# shellcheck disable=SC2154
@@ -1820,6 +1842,7 @@ function exp_vulkan_support() {
 	3) exp_termux_vulkan_hw_answer="mesa_freedreno" ;;
 	4) exp_termux_vulkan_hw_answer="freedreno_kgsl" ;;
 	5) exp_termux_vulkan_hw_answer="skip" ;;
+	6) exp_termux_vulkan_hw_answer="panvk_kbase" ;;
 	esac
 }
 
@@ -2111,7 +2134,7 @@ function define_value_name() {
 	elif [[ "$de_on_startup" == "n" ]]; then
 		autostart_value="No"
 	fi
-	if [[ "$enable_mic" == "y" ]]; then
+	if [[ "${enable_mic:-n}" == "y" ]]; then
 		is_mic_enabled="Yes"
 	elif [[ "$enable_mic" == "n" ]]; then
 		is_mic_enabled="No"
@@ -2240,6 +2263,8 @@ function define_value_name() {
 		vulkan_driver_name="Turnip"
 	elif [[ "$exp_termux_vulkan_hw_answer" == "freedreno_kgsl" ]]; then
 		vulkan_driver_name="Turnip (with Fryzek's KGSL)"
+	elif [[ "$exp_termux_vulkan_hw_answer" == "panvk_kbase" ]]; then
+		vulkan_driver_name="PanVK-kbase (experimental)"
 	elif [[ "$exp_termux_vulkan_hw_answer" == "skip" ]]; then
 		vulkan_driver_name="Not Installed"
 	else
@@ -2310,6 +2335,8 @@ function define_value_name() {
 		distro_vulkan_driver="Not Supported"
 	elif [[ "$pd_hw_answer" == "turnip" ]] || [[ "$pd_hw_answer" == "freedreno_kgsl" ]]; then
 		distro_vulkan_driver="Turnip"
+	elif [[ "$pd_hw_answer" == "panvk_kbase" ]]; then
+		distro_vulkan_driver="PanVK-kbase (experimental)"
 	else
 		distro_vulkan_driver="Unable to select"
 	fi
@@ -2320,6 +2347,8 @@ function define_value_name() {
 		distro_opengl_driver="Zink (Over Turnip)"
 	elif [[ "$pd_hw_answer" == "freedreno_kgsl" ]]; then
 		distro_opengl_driver="Freedreno (Fryzek's KGSL)"
+	elif [[ "$pd_hw_answer" == "panvk_kbase" ]]; then
+		distro_opengl_driver="Zink when available, otherwise software rendering"
 	else
 		distro_opengl_driver="Unable to select"
 	fi
@@ -3452,10 +3481,10 @@ function get_hw_acceleration_source() {
 }
 
 function hw_config() {
+	local result=0
 	banner
 	print_msg "${BOLD}Configuring Hardware Acceleration"
 	echo
-	print_to_config "enable_hw_acc"
 
 	# Get the hardware acceleration source
 	get_hw_acceleration_source
@@ -3465,11 +3494,24 @@ function hw_config() {
 	source "${current_path}/enable-hw-acceleration"
 
 	# Call the main hardware acceleration setup function
-	run_hw_acceleration_setup_main
+	run_hw_acceleration_setup_main || result=$?
 
 	# Clean up
 	check_and_delete "${current_path}/enable-hw-acceleration"
 	log_debug "$current_path $current_script_hash $local_script_hash"
+	return "$result"
+}
+
+function configure_initial_hw() {
+	while ! hw_config; do
+		if [[ "$NON_INTERACTIVE" == true ||
+			("$exp_termux_vulkan_hw_answer" != panvk_kbase && "$pd_hw_answer" != panvk_kbase) ]]; then
+			print_failed "Hardware acceleration setup failed."
+			return 1
+		fi
+		print_msg "Choose a hardware acceleration driver to continue."
+		hw_questions
+	done
 }
 
 #########################################################################
@@ -3526,7 +3568,7 @@ function distro_container_setup() {
 		print_msg "${C}Skipping Linux Distro Container Setup..."
 		echo
 		if [[ "$enable_hw_acc" == "y" ]]; then
-			hw_config
+			configure_initial_hw || return 1
 		else
 			print_to_config "enable_hw_acc"
 		fi
@@ -3543,10 +3585,12 @@ function distro_container_setup() {
 		source "${current_path}/distro-container-setup"
 
 		# Call the main distro container setup function
-		run_distro_container_setup_main
+		local result=0
+		run_distro_container_setup_main || result=$?
 
 		# Clean up
 		check_and_delete "${current_path}/distro-container-setup"
+		((result == 0)) || return "$result"
 	fi
 	log_debug "$current_path $distro_add_answer $local_script_hash"
 }
@@ -3692,7 +3736,7 @@ function setup_vncstart_cmd() {
 			case \$1 in
 			    --nogpu)
 			        start_vsouchi_session || true
-			        env XDG_CONFIG_DIRS=$TERMUX_PREFIX/etc/xdg LIBGL_ALWAYS_SOFTWARE=1 MESA_LOADER_DRIVER_OVERRIDE=llvmpipe GALLIUM_DRIVER=llvmpipe vncserver
+			        env -u VK_DRIVER_FILES -u VK_ICD_FILENAMES XDG_CONFIG_DIRS=$TERMUX_PREFIX/etc/xdg LIBGL_ALWAYS_SOFTWARE=1 MESA_LOADER_DRIVER_OVERRIDE=llvmpipe GALLIUM_DRIVER=llvmpipe vncserver
 			        ;;
 			    --help|-h)
 			        show_vncstart_help
@@ -4053,6 +4097,7 @@ function setup_tx11start_cmd() {
 			        fi
 			      fi
 			  else
+			        unset VK_DRIVER_FILES VK_ICD_FILENAMES
 			        export LIBGL_ALWAYS_SOFTWARE=1 MESA_LOADER_DRIVER_OVERRIDE=llvmpipe GALLIUM_DRIVER=llvmpipe
 			    fi
 
@@ -5711,7 +5756,11 @@ function do_hw_changes() {
 	# shellcheck disable=SC1091
 	source "${current_path}/distro-container-setup"
 	set_distro_paths
-	hw_config
+	final_user_name="root"
+	if [[ "$pd_useradd_answer" == "y" ]]; then
+		final_user_name="$user_name"
+	fi
+	hw_config || return 1
 	if [[ "$gui_mode" == "termux_x11" ]]; then
 		setup_tx11start_cmd
 		some_fixes
@@ -5719,6 +5768,8 @@ function do_hw_changes() {
 		setup_tx11start_cmd
 		setup_vncstart_cmd
 		some_fixes
+	elif [[ "$gui_mode" == "vnc" ]]; then
+		setup_vncstart_cmd
 	fi
 	if [[ "$distro_add_answer" == "y" ]]; then
 		get_distro_container_source
@@ -5727,7 +5778,6 @@ function do_hw_changes() {
 
 		# set the required variables for pdrun
 		termux_home_link="--shared-home"
-		final_user_name="$user_name"
 
 		distro_app_launch_setup
 		check_and_delete "${current_path}/distro-container-setup"
@@ -5760,7 +5810,7 @@ function change_hw() {
 			confirmation_y_or_n "Do you want to change hardware acceleration api" confirmation_change_hardware_acceleration
 			# shellcheck disable=SC2154
 			if [[ "$confirmation_change_hardware_acceleration" == "y" ]]; then
-				do_hw_changes
+				do_hw_changes || return 1
 				read_conf
 				if [[ "$old_hw_option" != "$termux_hw_answer" ]]; then
 					print_success "${BOLD}Hardware acceleration method successfully changed to ${termux_hw_answer}"
@@ -5779,7 +5829,7 @@ function change_hw() {
 			# shellcheck disable=SC2154
 			if [[ "$confirmation_want_to_enable_hw" == "y" ]]; then
 				enable_hw_acc="y"
-				do_hw_changes
+				do_hw_changes || return 1
 				read_conf
 				if [[ "$enable_hw_acc" == "y" ]]; then
 					print_success "${BOLD}Successfully enable hardware acceleration"
@@ -5813,13 +5863,6 @@ function add_distro_again() {
 		distro_questions
 		if [[ "$enable_hw_acc" == "y" ]]; then
 			distro_hw_questions
-			# call setup_hw_environment_variables from hw-acceleration setup script
-			# this is needed for pdrun command
-			get_hw_acceleration_source
-			# shellcheck disable=SC1091
-			source "${current_path}/enable-hw-acceleration"
-			setup_hw_environment_variables
-			check_and_delete "${current_path}/enable-hw-acceleration"
 		fi
 		distro_container_setup
 	fi
@@ -5863,11 +5906,6 @@ function change_distro() {
 				check_and_delete "$TERMUX_PREFIX/share/bash-completion/completions/${old_distro}"
 				check_and_delete "$TERMUX_PREFIX/share/zsh/site-functions/_${old_distro}"
 				check_and_delete "$TERMUX_PREFIX/bin/$selected_distro"
-				get_hw_acceleration_source
-				# shellcheck disable=SC1091
-				source "${current_path}/enable-hw-acceleration"
-				setup_hw_environment_variables
-				check_and_delete "${current_path}/enable-hw-acceleration"
 				if [[ "$pd_audio_config_answer" == "y" ]]; then
 					rm "$TERMUX_HOME/.${selected_distro}-sound-access"
 				fi
@@ -6023,7 +6061,7 @@ function change_de() {
 			# executing the hw_config here because while removeing the installed
 			# desktop environment if somehow any driver get removed
 			# then it will setup them again
-			hw_config
+			hw_config || return 1
 		fi
 		gui_launcher
 		some_fixes
@@ -6455,7 +6493,10 @@ function install_termux_desktop() {
 	banner
 	add_common_function
 	setup_vsouchi
-	distro_container_setup
+	distro_container_setup || {
+		termux-wake-unlock
+		return 1
+	}
 	gui_launcher
 	terminal_utility_setup
 	if [[ "$selected_distro_type" == "proot" ]]; then

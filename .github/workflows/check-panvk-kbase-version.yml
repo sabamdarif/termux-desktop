@@ -1,0 +1,40 @@
+name: Check for PanVK-kbase releases
+on:
+    schedule:
+        - cron: "17 */6 * * *"
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+jobs:
+    discover:
+        runs-on: ubuntu-latest
+        outputs:
+            tags: ${{ steps.releases.outputs.tags }}
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  persist-credentials: false
+            - name: Find unpublished driver releases
+              id: releases
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  set -euo pipefail
+                  tags=$(.github/scripts/panvk/release.sh discover)
+                  echo "tags=$tags" >> "$GITHUB_OUTPUT"
+
+    build:
+        needs: discover
+        if: needs.discover.outputs.tags != '[]'
+        permissions:
+            contents: write
+        strategy:
+            fail-fast: false
+            matrix:
+                tag: ${{ fromJSON(needs.discover.outputs.tags) }}
+        uses: ./.github/workflows/panvk-kbase-builder.yml
+        with:
+            tag: ${{ matrix.tag }}
+            publish: true

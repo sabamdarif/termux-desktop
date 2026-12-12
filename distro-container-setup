@@ -1831,6 +1831,21 @@ function distro_app_launch_setup() {
 			unset TRACER_PID
 			fi
 			selected_pd_hw_method="$pd_hw_method"
+			selected_panvk_guest_bind="$([[ "$pd_hw_answer" == panvk_kbase ]] && printf '%s' "${panvk_guest_bind:-false}")"
+			guest_command='umask 022
+				case "\${VK_DRIVER_FILES:-}" in
+				/opt/panvk-kbase/*)
+					for driver in /usr/lib*/dri/zink_dri.so /usr/lib/*/dri/zink_dri.so; do
+						if [ -r "\$driver" ]; then
+							unset LIBGL_ALWAYS_SOFTWARE
+							export MESA_LOADER_DRIVER_OVERRIDE=zink GALLIUM_DRIVER=zink
+							exec "\$@"
+						fi
+					done
+					export LIBGL_ALWAYS_SOFTWARE=1 MESA_LOADER_DRIVER_OVERRIDE=llvmpipe GALLIUM_DRIVER=llvmpipe
+					;;
+				esac
+				exec "\$@"'
 		EOF
 
 		if [[ "$pd_useradd_answer" == "n" ]]; then
@@ -1864,17 +1879,21 @@ function distro_app_launch_setup() {
 
 				user_arg="--user $final_user_name"
 
+				gpu_bind=()
 				if [ "\$use_nogpu" = true ]; then
-				  gpu_env="env LIBGL_ALWAYS_SOFTWARE=1 MESA_LOADER_DRIVER_OVERRIDE=llvmpipe GALLIUM_DRIVER=llvmpipe"
+				  gpu_env="env -u VK_DRIVER_FILES -u VK_ICD_FILENAMES LIBGL_ALWAYS_SOFTWARE=1 MESA_LOADER_DRIVER_OVERRIDE=llvmpipe GALLIUM_DRIVER=llvmpipe"
 				else
 				  gpu_env="env \$selected_pd_hw_method"
+				  if [ "\$selected_panvk_guest_bind" = true ]; then
+				    gpu_bind=(--bind /dev/mali0:/dev/mali0)
+				  fi
 				fi
 
 				vsouchi_args=()
 				if start_vsouchi && cp "\$TERMUX_HOME/.vsouchi/libvsouchi-glibc.so" "\${TMPDIR:-\$TERMUX_PREFIX/tmp}/libvsouchi-glibc.so"; then
 				    vsouchi_args=(--env VDEV_PATH=/tmp/vdev --env LD_PRELOAD=/tmp/libvsouchi-glibc.so)
 				fi
-				env -u LD_PRELOAD "${selected_distro_type}-distro" login \$(usb_bind_args) \$user_arg "$selected_distro" --shared-tmp $termux_home_link "\${vsouchi_args[@]}" -- env DISPLAY=\$(echo \$DISPLAY) XDG_RUNTIME_DIR=\${TMPDIR} \$gpu_env sh -lc 'umask 022; exec "\$@"' _ "\${args[@]}"
+				env -u LD_PRELOAD "${selected_distro_type}-distro" login \$(usb_bind_args) \$user_arg "$selected_distro" --shared-tmp $termux_home_link "\${gpu_bind[@]}" "\${vsouchi_args[@]}" -- env DISPLAY=\$(echo \$DISPLAY) XDG_RUNTIME_DIR=\${TMPDIR} \$gpu_env sh -lc "\$guest_command" _ "\${args[@]}"
 			EOF
 		else
 			cat <<-EOF >>"$TERMUX_PREFIX/bin/pdrun"
@@ -1917,17 +1936,21 @@ function distro_app_launch_setup() {
 				  user_arg="--user $final_user_name"
 				fi
 
+				gpu_bind=()
 				if [ "\$use_nogpu" = true ]; then
-				  gpu_env="env LIBGL_ALWAYS_SOFTWARE=1 MESA_LOADER_DRIVER_OVERRIDE=llvmpipe GALLIUM_DRIVER=llvmpipe"
+				  gpu_env="env -u VK_DRIVER_FILES -u VK_ICD_FILENAMES LIBGL_ALWAYS_SOFTWARE=1 MESA_LOADER_DRIVER_OVERRIDE=llvmpipe GALLIUM_DRIVER=llvmpipe"
 				else
 				  gpu_env="env \$selected_pd_hw_method"
+				  if [ "\$selected_panvk_guest_bind" = true ]; then
+				    gpu_bind=(--bind /dev/mali0:/dev/mali0)
+				  fi
 				fi
 
 				vsouchi_args=()
 				if start_vsouchi && cp "\$TERMUX_HOME/.vsouchi/libvsouchi-glibc.so" "\${TMPDIR:-\$TERMUX_PREFIX/tmp}/libvsouchi-glibc.so"; then
 				    vsouchi_args=(--env VDEV_PATH=/tmp/vdev --env LD_PRELOAD=/tmp/libvsouchi-glibc.so)
 				fi
-				env -u LD_PRELOAD "${selected_distro_type}-distro" login \$(usb_bind_args) \$user_arg "$selected_distro" --shared-tmp $termux_home_link "\${vsouchi_args[@]}" -- env DISPLAY=\$(echo \$DISPLAY) XDG_RUNTIME_DIR=\${TMPDIR} \$gpu_env sh -lc 'umask 022; exec "\$@"' _ "\${args[@]}"
+				env -u LD_PRELOAD "${selected_distro_type}-distro" login \$(usb_bind_args) \$user_arg "$selected_distro" --shared-tmp $termux_home_link "\${gpu_bind[@]}" "\${vsouchi_args[@]}" -- env DISPLAY=\$(echo \$DISPLAY) XDG_RUNTIME_DIR=\${TMPDIR} \$gpu_env sh -lc "\$guest_command" _ "\${args[@]}"
 			EOF
 		fi
 
@@ -2147,14 +2170,43 @@ libdrm mesa-libgbm libxcomposite libxdamage libxcb libxshmfence"
 	"${selected_distro_type}"-distro login "$selected_distro" -- /bin/bash -c 'bash /root/some_required_pack.sh'
 }
 
+function configure_replacement_distro_hw() {
+	get_hw_acceleration_source
+	# shellcheck disable=SC1091
+	source "${current_path}/enable-hw-acceleration"
+	while [[ "$pd_hw_answer" == panvk_kbase ]] && ! prepare_panvk_guest; do
+		if [[ "$NON_INTERACTIVE" == true ]]; then
+			check_and_delete "${current_path}/enable-hw-acceleration"
+			return 1
+		fi
+		distro_hw_questions
+	done
+	setup_hw_environment_variables
+	setup_gpu_specific_environment_variables
+	if [[ "$pd_hw_answer" == virgl && "$initialize_server_method" == virgl_test_server_android ]]; then
+		package_install_and_check "virglrenderer-android"
+	fi
+	check_and_delete "${current_path}/enable-hw-acceleration"
+	case "$gui_mode" in
+	termux_x11) setup_tx11start_cmd ;;
+	vnc) setup_vncstart_cmd ;;
+	both)
+		setup_tx11start_cmd
+		setup_vncstart_cmd
+		;;
+	esac
+}
+
 function install_distro_container() {
 	set_distro_paths
 	setup_distro
 	termux_home_link="--shared-home"
 	distro_basic_task
-	if [[ "$CALL_FROM_CHANGE_DISTRO" == false ]]; then
-		if [[ "$enable_hw_acc" == "y" ]]; then
-			hw_config
+	if [[ "$enable_hw_acc" == "y" ]]; then
+		if [[ "$CALL_FROM_CHANGE_DISTRO" == true ]]; then
+			configure_replacement_distro_hw || return 1
+		else
+			configure_initial_hw || return 1
 		fi
 	fi
 	distro_zsh_setup
@@ -2241,6 +2293,6 @@ check_termux
 # you just want to source all the functions
 # but don't want to run the entire setup process
 function run_distro_container_setup_main() {
-	install_distro_container
+	install_distro_container || return 1
 	disro_container_install_check
 }

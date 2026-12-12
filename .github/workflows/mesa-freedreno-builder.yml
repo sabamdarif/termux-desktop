@@ -88,9 +88,11 @@ jobs:
                     MESA_FREEDRENO_VERSION="${MESA_FREEDRENO_TAG#mesa-}"
                     ACTION_TYPE="${{ github.event.inputs.action_type }}"
                   fi
-                  echo "mesa_freedreno_tag=$MESA_FREEDRENO_TAG" >> $GITHUB_OUTPUT
-                  echo "mesa_freedreno_version=$MESA_FREEDRENO_VERSION" >> $GITHUB_OUTPUT
-                  echo "action_type=$ACTION_TYPE" >> $GITHUB_OUTPUT
+                  {
+                    echo "mesa_freedreno_tag=$MESA_FREEDRENO_TAG"
+                    echo "mesa_freedreno_version=$MESA_FREEDRENO_VERSION"
+                    echo "action_type=$ACTION_TYPE"
+                  } >> "$GITHUB_OUTPUT"
                   echo "Using tag: $MESA_FREEDRENO_TAG (version $MESA_FREEDRENO_VERSION)"
                   echo "Action type: $ACTION_TYPE"
 
@@ -259,23 +261,25 @@ jobs:
                   VERSION="${{ needs.validate-inputs.outputs.mesa_freedreno_version }}"
                   TAG="${{ needs.validate-inputs.outputs.mesa_freedreno_tag }}"
 
-                  echo "## Mesa Freedreno ${VERSION} - Turnip + Fryzek's KGSL" > release_body.md
-                  echo "" >> release_body.md
-                  echo "Built from [lfdevs/mesa-for-android-container](https://github.com/lfdevs/mesa-for-android-container) at \`${TAG}\`" >> release_body.md
-                  echo "" >> release_body.md
-                  echo "One build for the Linux container that carry both the native Adreno Vulkan driver (Turnip) and the native Adreno OpenGL driver (Fryzek's KGSL). It install under \`/opt/mesa-freedreno\` so nothing the distro owns get overwritten, and it works on any distro." >> release_body.md
-                  echo "" >> release_body.md
-                  echo "Built for Android ARM64 and ARM32 architectures" >> release_body.md
-                  echo "" >> release_body.md
-                  echo "### Checksums" >> release_body.md
-                  echo '```plaintext' >> release_body.md
+                  {
+                    echo "## Mesa Freedreno ${VERSION} - Turnip + Fryzek's KGSL"
+                    echo ""
+                    echo "Built from [lfdevs/mesa-for-android-container](https://github.com/lfdevs/mesa-for-android-container) at \`${TAG}\`"
+                    echo ""
+                    echo "One build for the Linux container that carry both the native Adreno Vulkan driver (Turnip) and the native Adreno OpenGL driver (Fryzek's KGSL). It install under \`/opt/mesa-freedreno\` so nothing the distro owns get overwritten, and it works on any distro."
+                    echo ""
+                    echo "Built for Android ARM64 and ARM32 architectures"
+                    echo ""
+                    echo "### Checksums"
+                    echo '```plaintext'
 
-                  find ./artifacts -name "*.zip" -type f -exec sha256sum {} \; | \
-                    awk '{print $1 "  " $2}' | \
-                    sed 's|./artifacts/[^/]*/||' | \
-                    sort -k2,2 >> release_body.md
+                    find ./artifacts -name "*.zip" -type f -exec sha256sum {} \; | \
+                      awk '{print $1 "  " $2}' | \
+                      sed 's|./artifacts/[^/]*/||' | \
+                      sort -k2,2
 
-                  echo '```' >> release_body.md
+                    echo '```'
+                  } > release_body.md
 
                   cat release_body.md
 
@@ -293,7 +297,7 @@ jobs:
                       find ./artifacts/ -type f || true
                       exit 1
                     fi
-                    echo "✅ $artifact ($(ls -lh "$artifact" | awk '{print $5}'))"
+                    echo "✅ $artifact ($(stat --format=%s "$artifact") bytes)"
                   done
 
             - name: Update the pin in enable-hw-acceleration

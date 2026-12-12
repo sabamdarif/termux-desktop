@@ -35,6 +35,7 @@ list_desktop_files_with_name() {
     END {
         if (no_display != "true") {
             gsub(/.desktop$/, "", name);
+            print "FALSE"
             print name ";;" FILENAME
         }
     }' {} \;
@@ -42,6 +43,7 @@ list_desktop_files_with_name() {
 
 # Function to handle adding and removing applications
 add2menu_f() {
+    local -a files
     # Prompt user to choose an action
     action=$(zenity --list --title="Choose Action" --text="Select an action:" --radiolist --column="Select" --column="Action" \
         TRUE "Add Application To Termux Menu" FALSE "Remove Application From Termux Menu")
@@ -55,17 +57,17 @@ add2menu_f() {
     # Add applications
     if [[ $action == "Add Application To Termux Menu" ]]; then
         # Fetch list of .desktop files
-        files=$(list_desktop_files_with_name "$distro_path/usr/share/applications/")
+        mapfile -t files < <(list_desktop_files_with_name "$distro_path/usr/share/applications/")
 
         # Check if any applications are found
-        if [[ -z $files ]]; then
+        if (( ${#files[@]} == 0 )); then
             zenity --info --text="No applications found to add. Quitting..." --title="Operation Cancelled"
             exit 0
         fi
 
         # Display applications and get user selection
         selected_names=$(zenity --list --title="Add To Termux Menu" --text="Select Applications to Add:" \
-            --checklist --column="Include" --column="Name" --separator="," $files)
+            --checklist --column="Include" --column="Name" --separator="," "${files[@]}")
 
         # Exit if no applications are selected
         if [[ -z $selected_names ]]; then
@@ -76,7 +78,6 @@ add2menu_f() {
         # Process each selected application
         IFS=',' read -ra selected_names_array <<<"$selected_names"
         for selected_item in "${selected_names_array[@]}"; do
-            selected_name=${selected_item%%;;*}
             selected_file=${selected_item##*;;}
 
             # Copy and modify the .desktop file
@@ -93,17 +94,17 @@ add2menu_f() {
     # Remove applications
     elif [[ $action == "Remove Application From Termux Menu" ]]; then
         # List existing applications in Termux menu
-        files=$(list_desktop_files_with_name "$PREFIX/share/applications/pd_added/")
+        mapfile -t files < <(list_desktop_files_with_name "$PREFIX/share/applications/pd_added/")
 
         # Check if any applications are found
-        if [[ -z $files ]]; then
+        if (( ${#files[@]} == 0 )); then
             zenity --info --text="No applications found to remove. Quitting..." --title="Operation Cancelled"
             exit 0
         fi
 
         # Display applications for removal
         selected_names=$(zenity --list --title="Remove From Termux Menu" --text="Select Applications to Remove:" \
-            --checklist --column="Include" --column="Name" --separator="," $files)
+            --checklist --column="Include" --column="Name" --separator="," "${files[@]}")
 
         # Exit if no applications are selected
         if [[ -z $selected_names ]]; then

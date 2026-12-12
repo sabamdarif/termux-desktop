@@ -16,13 +16,13 @@ _distro_completions() {
 
 	# If completing after `distro --`, show only options
 	if [[ "${prev}" == "--" ]]; then
-		COMPREPLY=($(compgen -W "${opts}" -- "${cur}"))
+		mapfile -t COMPREPLY < <(compgen -W "${opts}" -- "${cur}")
 		return 0
 	fi
 
 	# If it's the first argument after `distro`, show both commands and options
 	if [[ ${COMP_CWORD} -eq 1 ]]; then
-		COMPREPLY=($(compgen -W "${commands} ${opts}" -- "${cur}"))
+		mapfile -t COMPREPLY < <(compgen -W "${commands} ${opts}" -- "${cur}")
 		return 0
 	fi
 

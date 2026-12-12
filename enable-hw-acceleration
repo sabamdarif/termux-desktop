@@ -35,6 +35,10 @@ MESA_FREEDRENO_VERSION="27.0.0-devel-20261025"
 # that way one build works on every distro and removing it is just a rm -rf
 MESA_FREEDRENO_PREFIX="/opt/mesa-freedreno"
 
+# Updated by the PanVK release workflow after the release assets are available.
+PANVK_KBASE_VERSION="26.3.1"
+PANVK_KBASE_GUEST_PREFIX="/opt/panvk-kbase"
+
 # xMeM/mesa/tree/wrapper VERSION-build_number tag
 ORIGINAL_VULKAN_WRAPPER_ANDROID_VERSION_BUILD_TAG="25.0.0-3"
 
@@ -105,6 +109,219 @@ function install_vulkan_wrapper_driver() {
 	fi
 }
 
+function install_panvk_archive() (
+	local target="$1" prefix="$2" stage archive checksum entry staged_icd
+	local repo_url="https://github.com/${REPO_OWNER}/${REPO_NAME}"
+	local release="panvk-kbase-v${PANVK_KBASE_VERSION}"
+	local asset="${release}-${target}.zip"
+	local url="$repo_url/releases/download/$release"
+	local destination icd_rel lib_rel
+	case "$target" in
+	termux-aarch64)
+		icd_rel="share/vulkan/icd.d/panfrost_icd.aarch64.json"
+		lib_rel=lib/libvulkan_panfrost.so
+		destination="$prefix"
+		;;
+	termux-arm)
+		icd_rel="share/vulkan/icd.d/panfrost_icd.armv7.json"
+		lib_rel=lib/libvulkan_panfrost.so
+		destination="$prefix"
+		;;
+	linux-*)
+		icd_rel=icd.json
+		lib_rel=lib/libvulkan_panfrost.so
+		destination="$prefix/$PANVK_KBASE_VERSION"
+		;;
+	*) return 2 ;;
+	esac
+
+	if [[ "$target" == termux-* ]]; then
+		if [[ -s "$destination/$icd_rel" && -s "$destination/$lib_rel" ]] &&
+			jq -e --arg library_path "$destination/$lib_rel" \
+				'.ICD.library_path == $library_path' "$destination/$icd_rel" >/dev/null; then
+			return 0
+		fi
+	else
+		# shellcheck disable=SC2016
+		if panvk_guest_login root /bin/sh -c 'test -s "$1/icd.json" && test -s "$1/lib/libvulkan_panfrost.so"' sh "$destination"; then
+			return 0
+		fi
+	fi
+
+	stage=$(mktemp -d "$TERMUX_PREFIX/tmp/panvk.XXXXXXXX") || return 1
+	trap 'rm -rf -- "$stage"' EXIT
+	archive="$stage/$asset"
+	if ! download_file "$stage/SHA256SUMS" "$url/SHA256SUMS" ||
+		! download_file "$archive" "$url/$asset"; then
+		print_failed "Could not download PanVK $release for $target."
+		return 1
+	fi
+	checksum=$(awk -v name="$asset" '$2 == name { print $1 }' "$stage/SHA256SUMS")
+	if [[ ! "$checksum" =~ ^[[:xdigit:]]{64}$ ]] ||
+		! printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check --status; then
+		print_failed "Checksum verification failed for $asset."
+		return 1
+	fi
+	if ! unzip -Z1 "$archive" >"$stage/entries"; then
+		print_failed "Could not read $asset."
+		return 1
+	fi
+	while IFS= read -r entry; do
+		if [[ "$entry" = /* || "/$entry/" = */../* || "$entry" = *\\* ]]; then
+			print_failed "Unexpected path in $asset."
+			return 1
+		fi
+	done <"$stage/entries"
+	if ! unzip -q "$archive" -d "$stage/package" ||
+		[[ ! -s "$stage/package/$icd_rel" || ! -s "$stage/package/$lib_rel" ]] ||
+		[[ -n "$(find "$stage/package" -type l -print -quit)" ]]; then
+		print_failed "PanVK archive layout is invalid for $target."
+		return 1
+	fi
+
+	if [[ "$target" == termux-* ]]; then
+		if ! jq -e '.ICD.library_path | startswith("/") and endswith("/lib/libvulkan_panfrost.so")' \
+			"$stage/package/$icd_rel" >/dev/null; then
+			print_failed "PanVK archive layout is invalid for $target."
+			return 1
+		fi
+		mkdir -p "$prefix/lib" "$prefix/share/vulkan/icd.d" || return 1
+		staged_icd="$stage/package/$icd_rel.installed"
+		jq -e --arg library_path "$prefix/$lib_rel" \
+			'.ICD.library_path = $library_path' "$stage/package/$icd_rel" >"$staged_icd" &&
+			install -m 755 "$stage/package/$lib_rel" "$prefix/$lib_rel" &&
+			chmod 644 "$staged_icd" &&
+			mv -f "$staged_icd" "$prefix/$icd_rel"
+	else
+		if ! jq -e --arg library_path "./$lib_rel" \
+			'.ICD.library_path == $library_path' "$stage/package/$icd_rel" >/dev/null; then
+			print_failed "PanVK archive layout is invalid for $target."
+			return 1
+		fi
+		# shellcheck disable=SC2016
+		panvk_guest_login root /bin/sh -eu -c '
+			mkdir -p "$1"
+			destination="$1/$2"
+			stage=$(mktemp -d "$1/.install.XXXXXXXX")
+			trap '\''rm -rf -- "$stage"'\'' EXIT
+			chmod 755 "$stage"
+			cp -R "$3/." "$stage/"
+			mv -T "$stage" "$destination" ||
+				{ test -s "$destination/icd.json" && test -s "$destination/lib/libvulkan_panfrost.so"; }
+		' sh "$prefix" "$PANVK_KBASE_VERSION" "/tmp/${stage##*/}/package"
+	fi
+)
+
+function prepare_panvk_termux() {
+	local arch android_api
+	if [[ "$PACKAGE_MANAGER" == "pacman" ]]; then
+		arch=$(pacman-conf Architecture) || return 1
+	else
+		arch=$(dpkg --print-architecture) || return 1
+	fi
+	case "$arch" in
+	aarch64 | arm64 | arm | armhf | armv7h | armv7l) ;;
+	*)
+		print_failed "PanVK requires an ARM Termux installation."
+		return 1
+		;;
+	esac
+	android_api=$(getprop ro.build.version.sdk)
+	if [[ ! "$android_api" =~ ^[0-9]+$ ]] || ((android_api < 28)); then
+		print_failed "The native PanVK build requires Android API 28 or later."
+		return 1
+	fi
+	if ! (exec 3<>/dev/mali0) 2>/dev/null; then
+		print_failed "Termux cannot open /dev/mali0 for PanVK."
+		return 1
+	fi
+	package_install_and_check "libandroid-shmem libc++ libdrm libwayland libx11 libxshmfence vulkan-loader-generic zlib" ||
+		{
+			print_failed "Could not install the Termux PanVK dependencies."
+			return 1
+		}
+}
+
+function panvk_guest_login() {
+	local login_user="$1"
+	shift
+	local -a bind=()
+	if [[ "${panvk_guest_bind:-false}" == true ]]; then
+		bind=(--bind /dev/mali0:/dev/mali0)
+	fi
+	env -u LD_PRELOAD "${selected_distro_type}-distro" login --user "$login_user" "$selected_distro" \
+		--shared-tmp "${bind[@]}" -- "$@"
+}
+
+function install_panvk_guest_loader() {
+	local loader guest_helper
+	case "$selected_distro" in
+	debian | ubuntu) loader=libvulkan1 ;;
+	archlinux) loader=vulkan-icd-loader ;;
+	fedora) loader=vulkan-loader ;;
+	*) return 1 ;;
+	esac
+	guest_helper=$(declare -f pd_package_install_and_check print_msg print_failed print_success log_debug) || return 1
+	# The guest shell supplies the package argument.
+	# shellcheck disable=SC2016
+	panvk_guest_login root /bin/bash -c "$guest_helper"'
+		LOG_FILE=/dev/null
+		pd_package_install_and_check "$1"
+		ldconfig -p | grep -Eq "^[[:space:]]*libvulkan\.so\.1[[:space:]]"
+	' bash "$loader"
+}
+
+function prepare_panvk_guest() {
+	local login_user=root guest_spec arch glibc
+	if [[ "$pd_useradd_answer" == y ]]; then
+		login_user="${final_user_name:-$user_name}"
+	fi
+	panvk_guest_bind=false
+	if ! panvk_guest_login "$login_user" /bin/sh -c 'exec 3<>/dev/mali0' 2>/dev/null; then
+		panvk_guest_bind=true
+		if ! panvk_guest_login "$login_user" /bin/sh -c 'exec 3<>/dev/mali0' 2>/dev/null; then
+			print_failed "The $selected_distro guest user cannot open /dev/mali0 for PanVK."
+			return 1
+		fi
+	fi
+	# shellcheck disable=SC2016
+	guest_spec=$(panvk_guest_login "$login_user" /bin/sh -ec '
+		if command -v dpkg >/dev/null; then
+			arch=$(dpkg --print-architecture)
+		elif command -v pacman-conf >/dev/null; then
+			arch=$(pacman-conf Architecture)
+		elif command -v rpm >/dev/null; then
+			arch=$(rpm --eval "%{_arch}")
+		else
+			exit 1
+		fi
+		glibc=$(getconf GNU_LIBC_VERSION)
+		printf "panvk:%s:%s\n" "$arch" "${glibc#glibc }"
+	') || {
+		print_failed "Could not detect the ABI and glibc version in $selected_distro."
+		return 1
+	}
+	IFS=: read -r _ arch glibc < <(printf '%s\n' "$guest_spec" | sed -n '/^panvk:/p')
+	case "$arch" in
+	arm64 | aarch64) arch=aarch64 ;;
+	armhf | armhfp | armv7hl | armv7h | armv7l) arch=armhf ;;
+	*)
+		print_failed "PanVK requires an AArch64 or ARM hard-float Linux guest."
+		return 1
+		;;
+	esac
+	if [[ ! "$glibc" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ || "$(printf '%s\n' 2.36 "$glibc" | sort -V | head -n1)" != 2.36 ]]; then
+		print_failed "The PanVK container build requires glibc 2.36 or newer (found ${glibc:-unknown})."
+		return 1
+	fi
+
+	install_panvk_archive "linux-glibc-$arch" "$PANVK_KBASE_GUEST_PREFIX" || return 1
+	install_panvk_guest_loader || {
+		print_failed "Could not install the Vulkan loader in $selected_distro."
+		return 1
+	}
+}
+
 function hw_install_required_packages() {
 	banner
 	print_msg "Remove old driver packages and files if installed..."
@@ -113,11 +330,19 @@ function hw_install_required_packages() {
 	check_and_delete "$TERMUX_PREFIX/opt/angle-android/vulkan/libGLESv2.so.2"
 	check_and_delete "$TERMUX_PREFIX/share/vulkan/icd.d/wrapper_icd.aarch64.json"
 	check_and_delete "$TERMUX_PREFIX/share/vulkan/icd.d/wrapper_icd.armv7.json"
-	check_and_delete "$TERMUX_PREFIX/lib/libadrenotools.so $TERMUX_PREFIX/lib/libfile_redirect_hook.so $TERMUX_PREFIX/lib/libgsl_alloc_hook.so $TERMUX_PREFIX/lib/libhook_impl.so $TERMUX_PREFIX/lib/libmain_hook.so $TERMUX_PREFIX/lib/libvulkan_wrapper.so"
+	check_and_delete "$TERMUX_PREFIX/share/vulkan/icd.d/panfrost_icd.aarch64.json"
+	check_and_delete "$TERMUX_PREFIX/share/vulkan/icd.d/panfrost_icd.armv7.json"
+	check_and_delete "$TERMUX_PREFIX/lib/libadrenotools.so $TERMUX_PREFIX/lib/libfile_redirect_hook.so $TERMUX_PREFIX/lib/libgsl_alloc_hook.so $TERMUX_PREFIX/lib/libhook_impl.so $TERMUX_PREFIX/lib/libmain_hook.so $TERMUX_PREFIX/lib/libvulkan_wrapper.so $TERMUX_PREFIX/lib/libvulkan_panfrost.so"
 	# will remove pipetto-crypto-vulkan-wrapper-android in future
 	package_check_and_remove "vulkan-wrapper-android pipetto-crypto-vulkan-wrapper-android pipetto-crypto-vulkan-icd-wrapper virglrenderer virglrenderer-android angle-android mesa-vulkan-icd-freedreno mesa-zink-vulkan-icd-freedreno mfac-mesa"
 
 	case "$exp_termux_vulkan_hw_answer" in
+	"panvk_kbase")
+		install_panvk_archive "termux-$termux_arch" "$TERMUX_PREFIX" || {
+			print_failed "Could not install the Termux PanVK ICD."
+			return 1
+		}
+		;;
 	"vulkan_wrapper_android")
 		install_vulkan_wrapper_driver \
 			"vulkan-wrapper-android_${ORIGINAL_VULKAN_WRAPPER_ANDROID_VERSION_BUILD_TAG}" \
@@ -260,8 +485,15 @@ function setup_hw_environment_variables() {
 	print_to_config "termux_hw_answer"
 
 	case "$pd_hw_answer" in
+	"panvk_kbase")
+		pd_hw_method="VK_DRIVER_FILES=$PANVK_KBASE_GUEST_PREFIX/$PANVK_KBASE_VERSION/icd.json"
+		;;
 	"virgl")
 		pd_hw_method="GALLIUM_DRIVER=virpipe MESA_GL_VERSION_OVERRIDE=4.0"
+		if [[ "$distro_add_answer" == y && ("$GPU_NAME" == mali || -c /dev/mali0) &&
+			-z "${initialize_server_method//[[:space:]]/}" ]]; then
+			initialize_server_method="virgl_test_server_android"
+		fi
 		;;
 	"turnip")
 		pd_hw_method="VK_ICD_FILENAMES=${MESA_FREEDRENO_PREFIX}/share/vulkan/icd.d/freedreno_icd.${termux_arch}.json LD_LIBRARY_PATH=${MESA_FREEDRENO_PREFIX}/lib LIBGL_DRIVERS_PATH=${MESA_FREEDRENO_PREFIX}/lib/dri MESA_LOADER_DRIVER_OVERRIDE=zink TU_DEBUG=noconform"
@@ -290,13 +522,16 @@ function setup_de_specific_environment_variables() {
 }
 
 function setup_gpu_specific_environment_variables() {
-	if [[ "$exp_termux_vulkan_hw_answer" == "vulkan_wrapper_android" ]] || [[ "$exp_termux_vulkan_hw_answer" == "vulkan_wrapper_android_pipetto_crypto" ]]; then
-		local icd_cpu_arch
-		if [[ "$termux_arch" == "aarch64" ]]; then
-			icd_cpu_arch="aarch64"
-		elif [[ "$termux_arch" == "arm" ]]; then
-			icd_cpu_arch="armv7"
-		fi
+	gpu_environment_variable=""
+	local icd_cpu_arch
+	if [[ "$termux_arch" == "aarch64" ]]; then
+		icd_cpu_arch="aarch64"
+	elif [[ "$termux_arch" == "arm" ]]; then
+		icd_cpu_arch="armv7"
+	fi
+	if [[ "$exp_termux_vulkan_hw_answer" == "panvk_kbase" ]]; then
+		gpu_environment_variable="VK_DRIVER_FILES=$TERMUX_PREFIX/share/vulkan/icd.d/panfrost_icd.${icd_cpu_arch}.json"
+	elif [[ "$exp_termux_vulkan_hw_answer" == "vulkan_wrapper_android" ]] || [[ "$exp_termux_vulkan_hw_answer" == "vulkan_wrapper_android_pipetto_crypto" ]]; then
 		if [[ "$GPU_NAME" == "adreno" ]]; then
 			gpu_environment_variable="VK_ICD_FILENAMES=$TERMUX_PREFIX/share/vulkan/icd.d/wrapper_icd.${icd_cpu_arch}.json MESA_SHADER_CACHE=512MB MESA_SHADER_CACHE_DISABLE=false vblank_mode=0"
 		elif [[ "$GPU_NAME" == "mali" ]]; then
@@ -353,10 +588,20 @@ check_termux
 
 # same reason as distro-container-setup script
 function run_hw_acceleration_setup_main() {
+	if [[ "$distro_add_answer" == y && "$pd_hw_answer" == panvk_kbase ]]; then
+		prepare_panvk_guest || return 1
+	fi
+	if [[ "$exp_termux_vulkan_hw_answer" == panvk_kbase ]]; then
+		prepare_panvk_termux || return 1
+	fi
+	print_to_config "enable_hw_acc"
 	print_to_config "GPU_NAME"
-	hw_install_required_packages
+	hw_install_required_packages || return 1
 	setup_hw_environment_variables
 	setup_gpu_specific_environment_variables
+	if [[ "$pd_hw_answer" == virgl && "$initialize_server_method" == virgl_test_server_android ]]; then
+		package_install_and_check "virglrenderer-android"
+	fi
 	if [[ "$pd_hw_answer" == "turnip" ]] || [[ "$pd_hw_answer" == "freedreno_kgsl" ]]; then
 		setup_mesa_freedreno_proot
 	fi

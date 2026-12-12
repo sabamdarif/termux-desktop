@@ -1,10 +1,9 @@
 #!/data/data/com.termux/files/usr/bin/bash
 
 _add2menu_completions() {
-	local cur prev opts
+	local cur opts
 	COMPREPLY=()
 	cur="${COMP_WORDS[COMP_CWORD]}"
-	prev="${COMP_WORDS[COMP_CWORD - 1]}"
 
 	opts="--legacy --legacy-nogpu --help -h"
 
@@ -13,7 +12,7 @@ _add2menu_completions() {
 		return 0
 	fi
 
-	COMPREPLY=($(compgen -W "$opts" -- "$cur"))
+	mapfile -t COMPREPLY < <(compgen -W "$opts" -- "$cur")
 	return 0
 }
 

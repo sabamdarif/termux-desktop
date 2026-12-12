@@ -1,11 +1,10 @@
 #!/data/data/com.termux/files/usr/bin/bash
 
 _tx11start_completions() {
-	local cur prev opts
+	local cur opts
 	COMPREPLY=()
 
 	cur="${COMP_WORDS[COMP_CWORD]}"
-	prev="${COMP_WORDS[COMP_CWORD - 1]}"
 
 	opts="--help --nogpu --legacy --debug --xstartup"
 
@@ -14,7 +13,7 @@ _tx11start_completions() {
 		return
 	fi
 
-	COMPREPLY=($(compgen -W "$opts" -- "$cur"))
+	mapfile -t COMPREPLY < <(compgen -W "$opts" -- "$cur")
 }
 
 complete -F _tx11start_completions tx11start

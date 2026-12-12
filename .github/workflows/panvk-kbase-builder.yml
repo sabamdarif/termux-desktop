@@ -1,0 +1,204 @@
+name: Build PanVK-kbase
+on:
+    push:
+        branches:
+            - main
+        paths:
+            - ".github/workflows/*panvk*.yml"
+            - ".github/scripts/panvk/**"
+            - "enable-hw-acceleration"
+            - "setup-termux-desktop"
+            - "distro-container-setup"
+            - "docs/hw-acceleration.md"
+    pull_request:
+        paths:
+            - ".github/workflows/*panvk*.yml"
+            - ".github/scripts/panvk/**"
+            - "enable-hw-acceleration"
+            - "setup-termux-desktop"
+            - "distro-container-setup"
+            - "docs/hw-acceleration.md"
+    workflow_dispatch:
+        inputs:
+            tag:
+                description: "Published upstream PanVK driver tag"
+                type: string
+                required: true
+                default: panvk-kbase-v26.3.1
+            publish:
+                description: "Publish the release and advance the stable installer pin"
+                type: boolean
+                default: false
+    workflow_call:
+        inputs:
+            tag:
+                type: string
+                required: true
+            publish:
+                type: boolean
+                default: false
+
+permissions:
+    contents: read
+
+concurrency:
+    group: panvk-${{ inputs.tag || github.ref }}-${{ inputs.publish || false }}
+    cancel-in-progress: false
+
+jobs:
+    resolve:
+        runs-on: ubuntu-latest
+        outputs:
+            tag: ${{ steps.release.outputs.tag }}
+            prerelease: ${{ steps.release.outputs.prerelease }}
+            complete: ${{ steps.release.outputs.complete }}
+            publish: ${{ steps.release.outputs.publish }}
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  persist-credentials: false
+            - name: Resolve the published driver tag
+              id: release
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  UPSTREAM_TAG: ${{ inputs.tag }}
+                  PUBLISH: ${{ inputs.publish || false }}
+              run: |
+                  set -euo pipefail
+                  if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]; then
+                    PUBLISH=true
+                  fi
+                  if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+                    PUBLISH=false
+                  fi
+                  tag=${UPSTREAM_TAG:-panvk-kbase-v$(.github/scripts/panvk/release.sh pin)}
+                  .github/scripts/panvk/release.sh resolve "$tag" "$PUBLISH" >> "$GITHUB_OUTPUT"
+
+    source:
+        needs: resolve
+        if: github.event_name == 'push' || needs.resolve.outputs.complete != 'true'
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  persist-credentials: false
+            - name: Reconstruct the upstream Mesa source
+              env:
+                  UPSTREAM_TAG: ${{ needs.resolve.outputs.tag }}
+              run: .github/scripts/panvk/build.sh prepare "$UPSTREAM_TAG" "$RUNNER_TEMP/panvk"
+            - uses: actions/upload-artifact@v7
+              with:
+                  name: ${{ needs.resolve.outputs.tag }}-source
+                  path: |
+                      ${{ runner.temp }}/panvk/mesa-source.tar.gz
+                      ${{ runner.temp }}/panvk/provenance.tar.gz
+                  if-no-files-found: error
+                  compression-level: 0
+                  retention-days: 3
+
+    build:
+        needs: [resolve, source]
+        name: ${{ matrix.target }}
+        runs-on: ubuntu-latest
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - target: termux-aarch64
+                      abi: termux
+                    - target: termux-arm
+                      abi: termux
+                    - target: linux-glibc-aarch64
+                      abi: linux
+                    - target: linux-glibc-armhf
+                      abi: linux
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  persist-credentials: false
+            - name: Checkout termux-packages
+              if: matrix.abi == 'termux'
+              uses: actions/checkout@v7
+              with:
+                  repository: termux/termux-packages
+                  path: termux-packages
+                  persist-credentials: false
+            - uses: actions/download-artifact@v8
+              with:
+                  name: ${{ needs.resolve.outputs.tag }}-source
+                  path: ${{ runner.temp }}/panvk
+            - name: Install build dependencies
+              env:
+                  TARGET_ABI: ${{ matrix.abi }}
+              run: .github/scripts/panvk/build.sh install-ci-dependencies "$TARGET_ABI"
+            - name: Inject the PanVK recipe and source
+              if: matrix.abi == 'termux'
+              env:
+                  UPSTREAM_TAG: ${{ needs.resolve.outputs.tag }}
+                  TARGET: ${{ matrix.target }}
+              run: .github/scripts/panvk/build.sh prepare-termux "$UPSTREAM_TAG" "$RUNNER_TEMP/panvk" "$TARGET" "$GITHUB_WORKSPACE/termux-packages"
+            - name: Load Docker image
+              if: matrix.abi == 'termux'
+              working-directory: termux-packages
+              run: ./scripts/run-docker.sh true
+            - name: Build Termux package
+              if: matrix.abi == 'termux'
+              working-directory: termux-packages
+              env:
+                  TARGET: ${{ matrix.target }}
+              run: ./scripts/run-docker.sh -d ./build-package.sh -I -C -a "${TARGET#termux-}" zenithblue-vulkan-icd-panfrost
+            - name: Package the Termux ICD
+              if: matrix.abi == 'termux'
+              env:
+                  UPSTREAM_TAG: ${{ needs.resolve.outputs.tag }}
+                  TARGET: ${{ matrix.target }}
+              run: .github/scripts/panvk/build.sh package-termux "$UPSTREAM_TAG" "$RUNNER_TEMP/panvk" "$TARGET" "$GITHUB_WORKSPACE/termux-packages"
+            - uses: docker/setup-qemu-action@v4
+              if: matrix.abi == 'linux'
+              with:
+                  platforms: arm64,arm
+            - name: Build and verify the Linux ICD
+              if: matrix.abi == 'linux'
+              env:
+                  UPSTREAM_TAG: ${{ needs.resolve.outputs.tag }}
+                  TARGET_ABI: ${{ matrix.abi }}
+                  TARGET: ${{ matrix.target }}
+              run: .github/scripts/panvk/build.sh "$TARGET_ABI" "$UPSTREAM_TAG" "$RUNNER_TEMP/panvk" "$TARGET"
+            - uses: actions/upload-artifact@v7
+              with:
+                  name: ${{ needs.resolve.outputs.tag }}-driver-${{ matrix.target }}
+                  path: ${{ runner.temp }}/panvk/dist/${{ needs.resolve.outputs.tag }}-${{ matrix.target }}.zip
+                  if-no-files-found: error
+                  compression-level: 0
+
+    publish:
+        needs: [resolve, build]
+        if: |
+            always() && needs.resolve.result == 'success' && needs.resolve.outputs.publish == 'true' &&
+            (github.event_name != 'push' || needs.resolve.outputs.complete != 'true') &&
+            (needs.build.result == 'success' || (needs.build.result == 'skipped' && needs.resolve.outputs.complete == 'true'))
+        concurrency:
+            group: panvk-publish-${{ needs.resolve.outputs.tag }}
+            cancel-in-progress: false
+        permissions:
+            contents: write
+        runs-on: ubuntu-latest
+        env:
+            GH_TOKEN: ${{ github.token }}
+            UPSTREAM_TAG: ${{ needs.resolve.outputs.tag }}
+            PRERELEASE: ${{ needs.resolve.outputs.prerelease }}
+            DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        steps:
+            - uses: actions/checkout@v7
+            - uses: actions/download-artifact@v8
+              if: needs.resolve.outputs.complete != 'true'
+              with:
+                  pattern: ${{ needs.resolve.outputs.tag }}-driver-*
+                  merge-multiple: true
+                  path: ${{ runner.temp }}/drivers
+            - name: Publish the verified set
+              if: needs.resolve.outputs.complete != 'true'
+              run: .github/scripts/panvk/release.sh publish "$UPSTREAM_TAG" "$PRERELEASE" "$RUNNER_TEMP/drivers"
+            - name: Advance the installer pin
+              if: needs.resolve.outputs.prerelease == 'false'
+              run: .github/scripts/panvk/release.sh promote "$UPSTREAM_TAG" "$DEFAULT_BRANCH"

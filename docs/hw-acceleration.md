@@ -32,6 +32,7 @@ The script asks three questions, in this order.
 | Android Vulkan Wrapper (pipetto-crypto's fork) | Same idea, different fork                                         | Mali, when the first one didn't work well            |
 | Turnip                                         | Mesa's native Adreno Vulkan driver                                | Adreno, it needs Zink or VirGL for OpenGL            |
 | Turnip + Fryzek's KGSL                         | Native Adreno Vulkan **and** native Adreno OpenGL in one package  | Adreno, best option, and no OpenGL question after it |
+| PanVK-kbase                                    | Experimental Mesa Vulkan driver for Android's Mali kernel driver  | Mali devices with access to `/dev/mali0`             |
 | Skip                                           | No Vulkan driver at all                                           | When you only want OpenGL through VirGL              |
 
 > [!NOTE]
@@ -58,12 +59,23 @@ This one only gets asked when it isn't already decided by your earlier answers:
 
 - Picked `Turnip` in step 1, so the distro uses Turnip.
 - Picked `Turnip + Fryzek's KGSL`, so the distro uses the same thing.
-- Don't have an Adreno GPU, so the distro uses VirGL. The distro's Vulkan loader can't load an Android wrapper driver from inside the container, so there is nothing to choose.
+- On Mali, choose VirGL for OpenGL or PanVK-kbase for Vulkan. This choice is independent of the Termux Vulkan selection. PanVK uses the guest's Zink for OpenGL when available and software rendering otherwise.
 - Have an Adreno GPU but picked a wrapper driver (or `Skip`), so you get asked, because the native drivers are still an option inside the distro.
 
 The distro side driver is one build that carries Turnip and Fryzek's KGSL together. It installs under `/opt/mesa-freedreno` so the distro's own Mesa stays untouched, which is what keeps `pdrun --nogpu` working and makes removing it a single `rm -rf /opt/mesa-freedreno`.
 
 Once selected, everything will be configured automatically.
+
+### PanVK-kbase requirements
+
+- Termux native needs Android API 28 or newer and the generic Vulkan loader, which the installer installs. The container build targets X11 and needs glibc 2.36 or newer and the guest Vulkan loader. Debian 12 is the build baseline.
+- The Termux ICD is installed as `$PREFIX/share/vulkan/icd.d/panfrost_icd.aarch64.json` (`panfrost_icd.armv7.json` for ARM32), with `library_path` set to the full path of `$PREFIX/lib/libvulkan_panfrost.so`. Linux guests keep their standalone layout under `/opt/panvk-kbase`.
+- The process running the Vulkan application must be able to open `/dev/mali0`. In a container, the installer checks the account used by `pdrun` and tries a device bind if the default device mapping fails.
+- AArch64 and ARM32 builds are both installable. ARM32 needs 32-bit userspace on the device and a hard-float Linux guest.
+- Run `vulkaninfo --summary` in a terminal opened inside the accelerated Termux:X11 session and look for `driverName = panvk`. Run `vkcube` to check X11 presentation. Use `pdrun vulkaninfo --summary` and `pdrun vkcube` for the container. Use `pdrun glxinfo -B` to check which OpenGL renderer the guest is using.
+- Use `setup-termux-desktop --change hw` to switch drivers. To bypass PanVK for one launch, use `tx11start --nogpu`, `vncstart --nogpu`, or `pdrun --nogpu COMMAND`.
+
+[Upstream driver and supported GPU families](https://github.com/zenithblue-oss/panvk-kbase-android)
 
 ### Using Hardware Acceleration in Termux
 

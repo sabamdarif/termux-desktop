@@ -1,7 +1,7 @@
 #!/data/data/com.termux/files/usr/bin/bash
 
 _tx11stop_completions() {
-	local cur prev opts
+	local cur opts
 	COMPREPLY=()
 	cur="${COMP_WORDS[COMP_CWORD]}"
 
@@ -17,7 +17,7 @@ _tx11stop_completions() {
 		esac
 	done
 
-	COMPREPLY=($(compgen -W "${opts}" -- "${cur}"))
+	mapfile -t COMPREPLY < <(compgen -W "${opts}" -- "${cur}")
 }
 
 complete -F _tx11stop_completions tx11stop

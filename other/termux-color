@@ -9448,7 +9448,8 @@ show_menu() {
 	local scroll_offset=0
 	local schemes=()
 	# Calculate available screen height dynamically
-	local term_height=$(tput lines)
+	local term_height
+	term_height=$(tput lines)
 	local visible_rows=$((term_height - 7)) # Reserve 7 lines for header/footer (3 header + 4 footer)
 	((visible_rows < 5)) && visible_rows=5  # Minimum 5 rows
 

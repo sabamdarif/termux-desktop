@@ -10,7 +10,7 @@ _vncstop_completion() {
 
 	# Provide completion only for the first argument
 	if [[ $COMP_CWORD -eq 1 ]]; then
-		COMPREPLY=($(compgen -W "$opts" -- "$cur"))
+		mapfile -t COMPREPLY < <(compgen -W "$opts" -- "$cur")
 	fi
 }
 
