@@ -58,11 +58,11 @@ function discover() (
 )
 
 function resolve() {
-	local tag=$1 publish=$2 upstream_release local_release complete=false prerelease
+	local tag=$1 publish=$2 replace=$3 upstream_release local_release complete=false prerelease
 	[[ "$tag" =~ ^panvk-kbase-v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9]+([.-][a-zA-Z0-9]+)*)?$ ]]
 	upstream_release=$(gh api "repos/$upstream/releases/tags/$tag")
 	prerelease=$(jq -er 'select(.draft | not) | .prerelease | tostring' <<<"$upstream_release")
-	if [[ "$publish" == true ]] &&
+	if [[ "$publish" == true && "$replace" != true ]] &&
 		local_release=$(gh release view "$tag" --repo "$repo" --json isDraft,assets 2>/dev/null) &&
 		jq -e '.isDraft | not' >/dev/null <<<"$local_release" &&
 		check_asset_names "$tag" <<<"$local_release"; then
@@ -84,8 +84,8 @@ function verify_assets() (
 )
 
 function publish_release() (
-	local tag=$1 prerelease=$2 artifact_dir=$3 release_json asset existing latest=true
-	local -a release_flags=() assets missing=()
+	local tag=$1 prerelease=$2 artifact_dir=$3 replace=$4 release_json asset existing latest=true
+	local -a release_flags=() assets uploads=()
 	mapfile -t assets < <(zip_names "$tag")
 	cd "$artifact_dir"
 	existing=$(mktemp -d)
@@ -95,33 +95,39 @@ function publish_release() (
 		release_flags=(--prerelease)
 		latest=false
 	fi
-	if release_json=$(gh release view "$tag" --repo "$repo" --json isDraft,assets 2>/dev/null); then
-		if jq -e '.isDraft | not' >/dev/null <<<"$release_json"; then
-			if check_asset_names "$tag" <<<"$release_json"; then
-				verify_assets "$tag"
-				return
-			fi
+	if ! release_json=$(gh release view "$tag" --repo "$repo" --json isDraft,assets 2>/dev/null); then
+		gh release create "$tag" --repo "$repo" --target "$GITHUB_SHA" --draft \
+			"${release_flags[@]}" --title "PanVK-kbase ${tag#panvk-kbase-v}" \
+			--notes "Built from [$tag](https://github.com/$upstream/releases/tag/$tag). Linux guests require glibc 2.36 or newer. AArch64 and ARM32 builds are provided."
+		uploads=("${assets[@]}")
+	elif [[ "$replace" == true ]]; then
+		uploads=("${assets[@]}")
+	else
+		# Routine release checks only repair missing files, keeping existing builds.
+		if jq -e '.isDraft | not' >/dev/null <<<"$release_json" && check_asset_names "$tag" <<<"$release_json"; then
+			verify_assets "$tag"
+			return
 		fi
 		for asset in "${assets[@]}"; do
 			if jq -e --arg name "$asset" '.assets | any(.name == $name and .size > 0)' >/dev/null <<<"$release_json"; then
 				gh release download "$tag" --repo "$repo" --dir "$existing" --pattern "$asset"
 				cp "$existing/$asset" "$asset"
 			else
-				missing+=("$asset")
+				uploads+=("$asset")
 			fi
 		done
-	else
-		gh release create "$tag" --repo "$repo" --target "$GITHUB_SHA" --draft \
-			"${release_flags[@]}" --title "PanVK-kbase ${tag#panvk-kbase-v}" \
-			--notes "Built from [$tag](https://github.com/$upstream/releases/tag/$tag). Linux guests require glibc 2.36 or newer. AArch64 and ARM32 builds are provided."
-		missing=("${assets[@]}")
 	fi
+	for asset in "${assets[@]}"; do
+		[[ -s "$asset" ]] || {
+			echo "Missing or empty driver: $asset" >&2; return 1
+		}
+	done
 	sha256sum "${assets[@]}" >SHA256SUMS
 
-	gh release upload "$tag" --repo "$repo" --clobber SHA256SUMS
-	if ((${#missing[@]} > 0)); then
-		gh release upload "$tag" --repo "$repo" --clobber "${missing[@]}"
+	if ((${#uploads[@]} > 0)); then
+		gh release upload "$tag" --repo "$repo" --clobber "${uploads[@]}"
 	fi
+	gh release upload "$tag" --repo "$repo" --clobber SHA256SUMS
 	verify_assets "$tag"
 	gh release edit "$tag" --repo "$repo" --draft=false --latest="$latest" --prerelease="$prerelease"
 )
@@ -153,8 +159,8 @@ function promote() {
 
 case "$1" in
 discover) discover ;;
-resolve) resolve "$2" "$3" ;;
-publish) publish_release "$2" "$3" "$4" ;;
+resolve) resolve "$2" "$3" "${4:-false}" ;;
+publish) publish_release "$2" "$3" "$4" "${5:-false}" ;;
 verify) verify_assets "$2" ;;
 promote) promote "$2" "$3" ;;
 pin) current_pin ;;

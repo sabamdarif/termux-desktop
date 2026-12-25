@@ -41,6 +41,9 @@ on:
 permissions:
     contents: read
 
+env:
+    RE_RELEASE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, 're-release') }}
+
 concurrency:
     group: panvk-${{ inputs.tag || github.ref }}-${{ inputs.publish || false }}
     cancel-in-progress: false
@@ -65,18 +68,18 @@ jobs:
                   PUBLISH: ${{ inputs.publish || false }}
               run: |
                   set -euo pipefail
-                  if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]; then
-                    PUBLISH=true
+                  if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+                    PUBLISH="$RE_RELEASE"
                   fi
                   if [[ "$GITHUB_REF" != refs/heads/main ]]; then
                     PUBLISH=false
                   fi
                   tag=${UPSTREAM_TAG:-panvk-kbase-v$(.github/scripts/panvk/release.sh pin)}
-                  .github/scripts/panvk/release.sh resolve "$tag" "$PUBLISH" >> "$GITHUB_OUTPUT"
+                  .github/scripts/panvk/release.sh resolve "$tag" "$PUBLISH" "$RE_RELEASE" >> "$GITHUB_OUTPUT"
 
     source:
         needs: resolve
-        if: github.event_name == 'push' || needs.resolve.outputs.complete != 'true'
+        if: needs.resolve.outputs.complete != 'true'
         runs-on: ubuntu-latest
         steps:
             - uses: actions/checkout@v7
@@ -175,7 +178,6 @@ jobs:
         needs: [resolve, build]
         if: |
             always() && needs.resolve.result == 'success' && needs.resolve.outputs.publish == 'true' &&
-            (github.event_name != 'push' || needs.resolve.outputs.complete != 'true') &&
             (needs.build.result == 'success' || (needs.build.result == 'skipped' && needs.resolve.outputs.complete == 'true'))
         concurrency:
             group: panvk-publish-${{ needs.resolve.outputs.tag }}
@@ -198,7 +200,7 @@ jobs:
                   path: ${{ runner.temp }}/drivers
             - name: Publish the verified set
               if: needs.resolve.outputs.complete != 'true'
-              run: .github/scripts/panvk/release.sh publish "$UPSTREAM_TAG" "$PRERELEASE" "$RUNNER_TEMP/drivers"
+              run: .github/scripts/panvk/release.sh publish "$UPSTREAM_TAG" "$PRERELEASE" "$RUNNER_TEMP/drivers" "$RE_RELEASE"
             - name: Advance the installer pin
-              if: needs.resolve.outputs.prerelease == 'false'
+              if: github.event_name != 'push' && needs.resolve.outputs.prerelease == 'false'
               run: .github/scripts/panvk/release.sh promote "$UPSTREAM_TAG" "$DEFAULT_BRANCH"

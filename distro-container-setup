@@ -1755,6 +1755,12 @@ function add_add_to_menu() {
 
 function distro_app_launch_setup() {
 	if [[ "$enable_hw_acc" == "y" ]]; then
+		local -a gpu_bind=()
+		if [[ "$pd_hw_answer" == panvk_kbase && "${panvk_guest_bind:-false}" == true ]]; then
+			gpu_bind=(--bind /dev/mali0:/dev/mali0)
+		elif [[ "$selected_distro_type" == chroot && ( "$pd_hw_answer" == turnip || "$pd_hw_answer" == freedreno_kgsl ) ]]; then
+			gpu_bind=(--bind /dev/kgsl-3d0:/dev/kgsl-3d0 --bind /dev/dma_heap/system:/dev/dma_heap/system)
+		fi
 
 		cat <<-EOF >"$TERMUX_PREFIX/bin/pdrun"
 			#!/data/data/com.termux/files/usr/bin/bash
@@ -1831,7 +1837,6 @@ function distro_app_launch_setup() {
 			unset TRACER_PID
 			fi
 			selected_pd_hw_method="$pd_hw_method"
-			selected_panvk_guest_bind="$([[ "$pd_hw_answer" == panvk_kbase ]] && printf '%s' "${panvk_guest_bind:-false}")"
 			guest_command='umask 022
 				case "\${VK_DRIVER_FILES:-}" in
 				/opt/panvk-kbase/*)
@@ -1878,22 +1883,6 @@ function distro_app_launch_setup() {
 				done
 
 				user_arg="--user $final_user_name"
-
-				gpu_bind=()
-				if [ "\$use_nogpu" = true ]; then
-				  gpu_env="env -u VK_DRIVER_FILES -u VK_ICD_FILENAMES LIBGL_ALWAYS_SOFTWARE=1 MESA_LOADER_DRIVER_OVERRIDE=llvmpipe GALLIUM_DRIVER=llvmpipe"
-				else
-				  gpu_env="env \$selected_pd_hw_method"
-				  if [ "\$selected_panvk_guest_bind" = true ]; then
-				    gpu_bind=(--bind /dev/mali0:/dev/mali0)
-				  fi
-				fi
-
-				vsouchi_args=()
-				if start_vsouchi && cp "\$TERMUX_HOME/.vsouchi/libvsouchi-glibc.so" "\${TMPDIR:-\$TERMUX_PREFIX/tmp}/libvsouchi-glibc.so"; then
-				    vsouchi_args=(--env VDEV_PATH=/tmp/vdev --env LD_PRELOAD=/tmp/libvsouchi-glibc.so)
-				fi
-				env -u LD_PRELOAD "${selected_distro_type}-distro" login \$(usb_bind_args) \$user_arg "$selected_distro" --shared-tmp $termux_home_link "\${gpu_bind[@]}" "\${vsouchi_args[@]}" -- env DISPLAY=\$(echo \$DISPLAY) XDG_RUNTIME_DIR=\${TMPDIR} \$gpu_env sh -lc "\$guest_command" _ "\${args[@]}"
 			EOF
 		else
 			cat <<-EOF >>"$TERMUX_PREFIX/bin/pdrun"
@@ -1935,24 +1924,25 @@ function distro_app_launch_setup() {
 				else
 				  user_arg="--user $final_user_name"
 				fi
-
-				gpu_bind=()
-				if [ "\$use_nogpu" = true ]; then
-				  gpu_env="env -u VK_DRIVER_FILES -u VK_ICD_FILENAMES LIBGL_ALWAYS_SOFTWARE=1 MESA_LOADER_DRIVER_OVERRIDE=llvmpipe GALLIUM_DRIVER=llvmpipe"
-				else
-				  gpu_env="env \$selected_pd_hw_method"
-				  if [ "\$selected_panvk_guest_bind" = true ]; then
-				    gpu_bind=(--bind /dev/mali0:/dev/mali0)
-				  fi
-				fi
-
-				vsouchi_args=()
-				if start_vsouchi && cp "\$TERMUX_HOME/.vsouchi/libvsouchi-glibc.so" "\${TMPDIR:-\$TERMUX_PREFIX/tmp}/libvsouchi-glibc.so"; then
-				    vsouchi_args=(--env VDEV_PATH=/tmp/vdev --env LD_PRELOAD=/tmp/libvsouchi-glibc.so)
-				fi
-				env -u LD_PRELOAD "${selected_distro_type}-distro" login \$(usb_bind_args) \$user_arg "$selected_distro" --shared-tmp $termux_home_link "\${gpu_bind[@]}" "\${vsouchi_args[@]}" -- env DISPLAY=\$(echo \$DISPLAY) XDG_RUNTIME_DIR=\${TMPDIR} \$gpu_env sh -lc "\$guest_command" _ "\${args[@]}"
 			EOF
 		fi
+
+		cat <<-EOF >>"$TERMUX_PREFIX/bin/pdrun"
+
+			gpu_bind=()
+			if [ "\$use_nogpu" = true ]; then
+			  gpu_env="env -u VK_DRIVER_FILES -u VK_ICD_FILENAMES LIBGL_ALWAYS_SOFTWARE=1 MESA_LOADER_DRIVER_OVERRIDE=llvmpipe GALLIUM_DRIVER=llvmpipe"
+			else
+			  gpu_env="env \$selected_pd_hw_method"
+			  gpu_bind=(${gpu_bind[*]})
+			fi
+
+			vsouchi_args=()
+			if start_vsouchi && cp "\$TERMUX_HOME/.vsouchi/libvsouchi-glibc.so" "\${TMPDIR:-\$TERMUX_PREFIX/tmp}/libvsouchi-glibc.so"; then
+			    vsouchi_args=(--env VDEV_PATH=/tmp/vdev --env LD_PRELOAD=/tmp/libvsouchi-glibc.so)
+			fi
+			env -u LD_PRELOAD "${selected_distro_type}-distro" login \$(usb_bind_args) \$user_arg "$selected_distro" --shared-tmp $termux_home_link "\${gpu_bind[@]}" "\${vsouchi_args[@]}" -- env DISPLAY=\$(echo \$DISPLAY) XDG_RUNTIME_DIR=\${TMPDIR} \$gpu_env sh -lc "\$guest_command" _ "\${args[@]}"
+		EOF
 
 	elif [[ "$enable_hw_acc" == "n" ]]; then
 
@@ -2181,10 +2171,9 @@ function configure_replacement_distro_hw() {
 		fi
 		distro_hw_questions
 	done
-	setup_hw_environment_variables
-	setup_gpu_specific_environment_variables
-	if [[ "$pd_hw_answer" == virgl && "$initialize_server_method" == virgl_test_server_android ]]; then
-		package_install_and_check "virglrenderer-android"
+	if ! configure_distro_hw_driver; then
+		check_and_delete "${current_path}/enable-hw-acceleration"
+		return 1
 	fi
 	check_and_delete "${current_path}/enable-hw-acceleration"
 	case "$gui_mode" in

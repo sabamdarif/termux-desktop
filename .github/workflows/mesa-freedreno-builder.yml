@@ -26,7 +26,7 @@ on:
                     - build_only
 
 permissions:
-    contents: write
+    contents: read
 
 jobs:
     validate-inputs:
@@ -42,9 +42,11 @@ jobs:
             - name: Validate tag
               id: validate
               env:
-                  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                  RE_RELEASE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, 're-release') }}
+                  INPUT_TAG: ${{ inputs.mesa_freedreno_tag }}
+                  INPUT_ACTION: ${{ inputs.action_type }}
               run: |
-                  if [ "${{ github.event_name }}" = "push" ] || [ "${{ github.event_name }}" = "pull_request" ]; then
+                  if [[ "$GITHUB_EVENT_NAME" == push || "$GITHUB_EVENT_NAME" == pull_request ]]; then
                     # For push/PR events, extract the pin from enable-hw-acceleration
                     MESA_FREEDRENO_VERSION=$(grep -oP 'MESA_FREEDRENO_VERSION="\K[^"]+' enable-hw-acceleration 2>/dev/null || echo "")
                     if [ -z "$MESA_FREEDRENO_VERSION" ]; then
@@ -53,22 +55,12 @@ jobs:
                     fi
                     MESA_FREEDRENO_TAG="mesa-${MESA_FREEDRENO_VERSION}"
                     echo "Auto-triggered build — detected tag: $MESA_FREEDRENO_TAG"
-                    # a pull request only ever build. a push to main also publish,
-                    # but only when the pinned version has no release yet, so
-                    # editing the workflow or the script don't re-release
-                    # something that is already out there
-                    if [ "${{ github.event_name }}" != "push" ]; then
-                      ACTION_TYPE="build_only"
-                    elif gh release view "mesa-freedreno-${MESA_FREEDRENO_VERSION}" \
-                         --repo "${{ github.repository }}" >/dev/null 2>&1; then
-                      ACTION_TYPE="build_only"
-                      echo "Release mesa-freedreno-${MESA_FREEDRENO_VERSION} already exist, build only"
-                    else
+                    ACTION_TYPE="build_only"
+                    if [[ "$RE_RELEASE" == true ]]; then
                       ACTION_TYPE="release"
-                      echo "No release for mesa-freedreno-${MESA_FREEDRENO_VERSION} yet, this run will publish one"
                     fi
                   else
-                    MESA_FREEDRENO_TAG="${{ github.event.inputs.mesa_freedreno_tag }}"
+                    MESA_FREEDRENO_TAG="$INPUT_TAG"
                     if [ -z "$MESA_FREEDRENO_TAG" ]; then
                       echo "ERROR: mesa_freedreno_tag is required but not provided"
                       exit 1
@@ -86,7 +78,7 @@ jobs:
                         ;;
                     esac
                     MESA_FREEDRENO_VERSION="${MESA_FREEDRENO_TAG#mesa-}"
-                    ACTION_TYPE="${{ github.event.inputs.action_type }}"
+                    ACTION_TYPE="$INPUT_ACTION"
                   fi
                   {
                     echo "mesa_freedreno_tag=$MESA_FREEDRENO_TAG"
@@ -231,6 +223,7 @@ jobs:
               with:
                   name: mesa-freedreno-${{ needs.validate-inputs.outputs.mesa_freedreno_version }}-${{ matrix.arch }}
                   path: .github/scripts/mesa_freedreno_workdir/mesa-freedreno-${{ needs.validate-inputs.outputs.mesa_freedreno_version }}-${{ matrix.arch }}.zip
+                  if-no-files-found: error
                   retention-days: 30
 
             - name: Cleanup build directory
@@ -243,6 +236,11 @@ jobs:
     create-release:
         needs: [validate-inputs, build]
         if: needs.validate-inputs.outputs.action_type == 'release'
+        permissions:
+            contents: write
+        concurrency:
+            group: mesa-freedreno-publish-${{ needs.validate-inputs.outputs.mesa_freedreno_version }}
+            cancel-in-progress: false
         runs-on: ubuntu-24.04-arm
         steps:
             - name: Checkout repository
@@ -291,8 +289,8 @@ jobs:
 
                   echo "Checking for required artifacts..."
                   for artifact in "$AARCH64_ARTIFACT" "$ARM_ARTIFACT"; do
-                    if [ ! -f "$artifact" ]; then
-                      echo "ERROR: artifact not found: $artifact"
+                    if [ ! -s "$artifact" ]; then
+                      echo "ERROR: missing or empty artifact: $artifact"
                       echo "Available files in ./artifacts/:"
                       find ./artifacts/ -type f || true
                       exit 1
@@ -300,21 +298,7 @@ jobs:
                     echo "✅ $artifact ($(stat --format=%s "$artifact") bytes)"
                   done
 
-            - name: Update the pin in enable-hw-acceleration
-              run: |
-                  VERSION="${{ needs.validate-inputs.outputs.mesa_freedreno_version }}"
-                  sed -i "s/MESA_FREEDRENO_VERSION=\"[^\"]*\"/MESA_FREEDRENO_VERSION=\"${VERSION}\"/g" enable-hw-acceleration
-                  grep "MESA_FREEDRENO_VERSION" enable-hw-acceleration
-
-            - name: Commit and push version update
-              run: |
-                  git config --local user.email "github-actions[bot]@users.noreply.github.com"
-                  git config --local user.name "GitHub Action"
-                  git add enable-hw-acceleration
-                  git commit -m "bump(mesa-freedreno): ${{ needs.validate-inputs.outputs.mesa_freedreno_version }}" || exit 0
-                  git push
-
-            - name: Create Release
+            - name: Create or update the release
               uses: softprops/action-gh-release@v3
               with:
                   tag_name: mesa-freedreno-${{ needs.validate-inputs.outputs.mesa_freedreno_version }}
@@ -323,6 +307,24 @@ jobs:
                   draft: false
                   prerelease: false
                   make_latest: true
+                  overwrite_files: true
+                  fail_on_unmatched_files: true
                   files: |
                       ./artifacts/mesa-freedreno-${{ needs.validate-inputs.outputs.mesa_freedreno_version }}-aarch64/mesa-freedreno-${{ needs.validate-inputs.outputs.mesa_freedreno_version }}-aarch64.zip
                       ./artifacts/mesa-freedreno-${{ needs.validate-inputs.outputs.mesa_freedreno_version }}-arm/mesa-freedreno-${{ needs.validate-inputs.outputs.mesa_freedreno_version }}-arm.zip
+
+            - name: Update the pin in enable-hw-acceleration
+              if: github.event_name == 'workflow_dispatch'
+              run: |
+                  VERSION="${{ needs.validate-inputs.outputs.mesa_freedreno_version }}"
+                  sed -i "s/MESA_FREEDRENO_VERSION=\"[^\"]*\"/MESA_FREEDRENO_VERSION=\"${VERSION}\"/g" enable-hw-acceleration
+                  grep "MESA_FREEDRENO_VERSION" enable-hw-acceleration
+
+            - name: Commit and push version update
+              if: github.event_name == 'workflow_dispatch'
+              run: |
+                  git config --local user.email "github-actions[bot]@users.noreply.github.com"
+                  git config --local user.name "GitHub Action"
+                  git add enable-hw-acceleration
+                  git commit -m "bump(mesa-freedreno): ${{ needs.validate-inputs.outputs.mesa_freedreno_version }}" || exit 0
+                  git push

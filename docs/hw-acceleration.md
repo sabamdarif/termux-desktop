@@ -66,6 +66,12 @@ The distro side driver is one build that carries Turnip and Fryzek's KGSL togeth
 
 Once selected, everything will be configured automatically.
 
+### Checking Turnip in a container
+
+If you already have a container, run `setup-termux-desktop --change hw` with the updated installer and select Turnip or Turnip + Fryzek's KGSL again. This reinstalls the driver and regenerates `pdrun`. In a chroot, `pdrun` also binds `/dev/kgsl-3d0` and `/dev/dma_heap/system` for accelerated launches.
+
+From a Termux terminal in the running desktop, use `pdrun vulkaninfo --summary` to check that Turnip detects your Adreno GPU. Run `pdrun glxinfo -B` to check the OpenGL renderer and compare it with `pdrun --nogpu glxinfo -B`, which should report llvmpipe.
+
 ### PanVK-kbase requirements
 
 - Termux native needs Android API 28 or newer and the generic Vulkan loader, which the installer installs. The container build targets X11 and needs glibc 2.36 or newer and the guest Vulkan loader. Debian 12 is the build baseline.
@@ -148,7 +154,7 @@ Once selected, everything will be configured automatically.
 - **For file `pdrun`:**
 - At the top, there will be `selected_pd_hw_method="GALLIUM_DRIVER=virpipe MESA_GL_VERSION_OVERRIDE=4.0"`
 - Change the `GALLIUM_DRIVER=virpipe MESA_GL_VERSION_OVERRIDE=4.0` with the value under `pd_hw_method=`
-- For the native Adreno drivers those values point inside `/opt/mesa-freedreno`, and `MESA_LOADER_DRIVER_OVERRIDE` is what picks between them: `zink` for Turnip, `kgsl` for Fryzek's KGSL
+- For native Adreno drivers on both ARM64 and ARM32, set `LD_LIBRARY_PATH=/opt/mesa-freedreno/lib` and `LIBGL_DRIVERS_PATH=/opt/mesa-freedreno/lib/dri`. Use `MESA_LOADER_DRIVER_OVERRIDE=zink` for Turnip or `MESA_LOADER_DRIVER_OVERRIDE=kgsl` for Fryzek's KGSL. If switching from another driver in a chroot, use [automatic configuration](#automatic-configuration) to add the device binds.
 - Then save and exit
 
 ### Automatic Configuration

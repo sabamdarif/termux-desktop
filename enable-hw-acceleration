@@ -495,12 +495,14 @@ function setup_hw_environment_variables() {
 			initialize_server_method="virgl_test_server_android"
 		fi
 		;;
-	"turnip")
-		pd_hw_method="VK_ICD_FILENAMES=${MESA_FREEDRENO_PREFIX}/share/vulkan/icd.d/freedreno_icd.${termux_arch}.json LD_LIBRARY_PATH=${MESA_FREEDRENO_PREFIX}/lib LIBGL_DRIVERS_PATH=${MESA_FREEDRENO_PREFIX}/lib/dri MESA_LOADER_DRIVER_OVERRIDE=zink TU_DEBUG=noconform"
-		;;
-	"freedreno_kgsl")
-		# shellcheck disable=SC2034
-		pd_hw_method="VK_ICD_FILENAMES=${MESA_FREEDRENO_PREFIX}/share/vulkan/icd.d/freedreno_icd.${termux_arch}.json LD_LIBRARY_PATH=${MESA_FREEDRENO_PREFIX}/lib LIBGL_DRIVERS_PATH=${MESA_FREEDRENO_PREFIX}/lib/dri MESA_LOADER_DRIVER_OVERRIDE=kgsl vblank_mode=3 MESA_VK_WSI_PRESENT_MODE=mailbox"
+	"turnip" | "freedreno_kgsl")
+		local mesa_libdir="${MESA_FREEDRENO_PREFIX}/lib"
+		pd_hw_method="VK_ICD_FILENAMES=${MESA_FREEDRENO_PREFIX}/share/vulkan/icd.d/freedreno_icd.${termux_arch}.json LD_LIBRARY_PATH=$mesa_libdir LIBGL_DRIVERS_PATH=$mesa_libdir/dri"
+		if [[ "$pd_hw_answer" == turnip ]]; then
+			pd_hw_method+=" MESA_LOADER_DRIVER_OVERRIDE=zink TU_DEBUG=noconform"
+		else
+			pd_hw_method+=" MESA_LOADER_DRIVER_OVERRIDE=kgsl vblank_mode=3 MESA_VK_WSI_PRESENT_MODE=mailbox"
+		fi
 		;;
 	*)
 		print_msg "Uses The Previous Selection For Distro"
@@ -568,20 +570,39 @@ function setup_mesa_freedreno_proot() {
 
 	install_turnip_related_packs=$(
 		cat <<-EOF
-			pd_package_install_and_check "$turnip_related_packs"
+			pd_package_install_and_check "unzip $turnip_related_packs"
 			check_and_delete "install_turnip_related_packs.sh"
 		EOF
 	)
 	create_shell_script "$save_path/install_turnip_related_packs.sh" "$install_turnip_related_packs"
-	"${selected_distro_type}"-distro login "$selected_distro" -- /bin/bash -c 'bash install_turnip_related_packs.sh'
+	"${selected_distro_type}"-distro login "$selected_distro" -- /bin/bash /root/install_turnip_related_packs.sh || return 1
 
 	if ! download_file "$TERMUX_HOME/mesa-freedreno.zip" "https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/download/mesa-freedreno-${MESA_FREEDRENO_VERSION}/mesa-freedreno-${MESA_FREEDRENO_VERSION}-${termux_arch}.zip"; then
 		print_failed "Failed to download the distro side driver"
 		print_msg "Please check your internet connection"
 		return 1
 	fi
-	"${selected_distro_type}"-distro login "$selected_distro" -- /bin/bash -c "unzip -o $TERMUX_HOME/mesa-freedreno.zip -d / && ldconfig || true"
+	# shellcheck disable=SC2016
+	if ! "${selected_distro_type}"-distro login "$selected_distro" -- /bin/bash -c '
+		unzip -o "$1" -d / || exit 1
+		ldconfig || true
+	' bash "$TERMUX_HOME/mesa-freedreno.zip"; then
+		check_and_delete "$TERMUX_HOME/mesa-freedreno.zip"
+		print_failed "Failed to extract the Mesa Freedreno driver in $selected_distro."
+		return 1
+	fi
 	check_and_delete "$TERMUX_HOME/mesa-freedreno.zip"
+}
+
+function configure_distro_hw_driver() {
+	setup_hw_environment_variables
+	setup_gpu_specific_environment_variables
+	[[ "$distro_add_answer" == y ]] || return 0
+	if [[ "$pd_hw_answer" == virgl && "$initialize_server_method" == virgl_test_server_android ]]; then
+		package_install_and_check "virglrenderer-android"
+	elif [[ "$pd_hw_answer" == turnip || "$pd_hw_answer" == freedreno_kgsl ]]; then
+		setup_mesa_freedreno_proot
+	fi
 }
 
 check_termux
@@ -597,12 +618,5 @@ function run_hw_acceleration_setup_main() {
 	print_to_config "enable_hw_acc"
 	print_to_config "GPU_NAME"
 	hw_install_required_packages || return 1
-	setup_hw_environment_variables
-	setup_gpu_specific_environment_variables
-	if [[ "$pd_hw_answer" == virgl && "$initialize_server_method" == virgl_test_server_android ]]; then
-		package_install_and_check "virglrenderer-android"
-	fi
-	if [[ "$pd_hw_answer" == "turnip" ]] || [[ "$pd_hw_answer" == "freedreno_kgsl" ]]; then
-		setup_mesa_freedreno_proot
-	fi
+	configure_distro_hw_driver
 }

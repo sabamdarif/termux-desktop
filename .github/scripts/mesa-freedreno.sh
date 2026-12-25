@@ -33,6 +33,7 @@ ARM32_CROSS_TRIPLE="arm-linux-gnueabihf"
 # shellcheck disable=SC2054 # the commas belong to the meson option values
 MESON_OPTIONS=(
 	"--prefix=$INSTALL_PREFIX"
+	--libdir=lib
 	-Dplatforms=x11,wayland
 	-Dgallium-drivers=freedreno,zink,virgl
 	-Dgallium-va=disabled
@@ -410,27 +411,37 @@ EOF
 	rm -f Dockerfile.arm32
 }
 
-# a cross build that silently picked the native compiler up would still produce
-# a working looking zip, so check what the driver libraries actually are
-verify_package_arch() {
+# Check the paths used by pdrun and the Vulkan loader before creating the archive.
+verify_package() {
 	local arch="$1"
-	local package_dir="$2"
-	local probe machine expected
+	local prefix="${2}${INSTALL_PREFIX}"
+	local icd="$prefix/share/vulkan/icd.d/freedreno_icd.$arch.json"
+	local driver machine expected
+
+	for driver in libvulkan_freedreno.so libGL.so.1 dri/zink_dri.so dri/kgsl_dri.so; do
+		if [ ! -f "$prefix/lib/$driver" ]; then
+			log_error "Missing $INSTALL_PREFIX/lib/$driver in the $arch package"
+			return 1
+		fi
+	done
+
+	python3 - "$icd" "$INSTALL_PREFIX/lib/libvulkan_freedreno.so" <<'PY' || return 1
+import json
+import sys
+
+manifest, expected = sys.argv[1:]
+with open(manifest) as f:
+    path = json.load(f)["ICD"]["library_path"]
+if path != expected:
+    sys.exit(f"{manifest}: expected library_path {expected}, found {path}")
+PY
 
 	if ! command -v readelf >/dev/null 2>&1; then
 		log_warning "readelf not found, skipping the architecture check"
 		return 0
 	fi
 
-	probe="$(find "$package_dir" -name 'libvulkan_freedreno.so' -print -quit)"
-	if [ -z "$probe" ]; then
-		probe="$(find "$package_dir" -name 'libgallium*.so*' -print -quit)"
-	fi
-	if [ -z "$probe" ]; then
-		log_error "No driver library found in the package, nothing to verify"
-		return 1
-	fi
-
+	local probe="$prefix/lib/libvulkan_freedreno.so"
 	machine="$(readelf -h "$probe" | awk -F: '/Machine:/ {gsub(/^[ \t]+/, "", $2); print $2}')"
 	case "$arch" in
 	arm) expected="ARM" ;;
@@ -461,7 +472,7 @@ package_architecture() {
 	if [ "$arch" = "arm" ] && [ "$ARM32_BUILD_MODE" = "qemu" ]; then
 		log_info "Copying ARM32 installation from the Docker build..."
 		if [ -d "$WORKDIR/mesa/install-arm" ]; then
-			cp -r "$WORKDIR/mesa/install-arm"/* "$package_dir/"
+			cp -r "$WORKDIR/mesa/install-arm"/* "$package_dir/" || return 1
 			log_success "Packaged Mesa installation for $arch"
 		else
 			log_error "ARM32 installation directory not found"
@@ -471,28 +482,28 @@ package_architecture() {
 		local build_dir="build-aarch64"
 		[ "$arch" = "arm" ] && build_dir="build-arm"
 		log_info "Installing Mesa to temporary directory..."
-		DESTDIR="$package_dir" meson install -C "$build_dir"
+		DESTDIR="$package_dir" meson install -C "$build_dir" || return 1
 		log_success "Packaged Mesa installation for $arch"
 	fi
-
-	verify_package_arch "$arch" "$package_dir" || return 1
 
 	# enable-hw-acceleration point VK_ICD_FILENAMES at
 	# freedreno_icd.<termux arch>.json, meson names the file after the build
 	# machine cpu (armv7l and so on) so add an alias when they don't match
 	local icd_dir="${package_dir}${INSTALL_PREFIX}/share/vulkan/icd.d"
 	local expected_icd="${icd_dir}/freedreno_icd.${arch}.json"
-	if [ -d "$icd_dir" ] && [ ! -f "$expected_icd" ]; then
+	if [ ! -f "$expected_icd" ]; then
 		local found_icd
-		found_icd="$(find "$icd_dir" -name 'freedreno_icd.*.json' | head -1)"
+		found_icd="$(find "$icd_dir" -name 'freedreno_icd.*.json' -print -quit)"
 		if [ -n "$found_icd" ]; then
-			cp "$found_icd" "$expected_icd"
+			cp "$found_icd" "$expected_icd" || return 1
 			log_info "Added ICD alias $(basename "$expected_icd") from $(basename "$found_icd")"
 		else
 			log_error "No freedreno ICD found in $icd_dir"
 			return 1
 		fi
 	fi
+
+	verify_package "$arch" "$package_dir"
 }
 
 create_package() {
@@ -505,8 +516,8 @@ create_package() {
 
 	cd "$package_dir"
 
-	# Create zip from the installed files
-	zip -r "$WORKDIR/${package_name}.zip" .
+	# Drop obsolete paths if this version was built previously.
+	zip -r -FS "$WORKDIR/${package_name}.zip" . || return 1
 
 	if [ -f "$WORKDIR/${package_name}.zip" ]; then
 		log_success "Package created: $WORKDIR/${package_name}.zip"
