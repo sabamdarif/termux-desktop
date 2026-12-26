@@ -36,7 +36,7 @@ MESA_FREEDRENO_VERSION="27.0.0-devel-20261025"
 MESA_FREEDRENO_PREFIX="/opt/mesa-freedreno"
 
 # Updated by the PanVK release workflow after the release assets are available.
-PANVK_KBASE_VERSION="26.3.1"
+PANVK_KBASE_VERSION="27.0.0"
 PANVK_KBASE_GUEST_PREFIX="/opt/panvk-kbase"
 
 # xMeM/mesa/tree/wrapper VERSION-build_number tag
