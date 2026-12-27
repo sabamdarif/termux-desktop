@@ -65,7 +65,7 @@ jobs:
                   # filtered out too, we build the generic one ourself.
                   latest_tag=$(gh api repos/lfdevs/mesa-for-android-container/tags --paginate \
                     --jq '.[].name' | \
-                    grep -E '^mesa-[0-9]+\.[0-9]+\.[0-9]+-devel-[0-9]{8}$' | \
+                    grep -E '^mesa-[0-9]+\.[0-9]+\.[0-9]+-devel-[0-9]{8}(-r[0-9]+)?$' | \
                     sort -Vr | \
                     head -1)
 

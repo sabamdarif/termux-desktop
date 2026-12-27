@@ -9,28 +9,15 @@ NC='\033[0m'
 WORKDIR="$(pwd)/mesa_freedreno_workdir"
 
 MESA_GIT_URL="https://github.com/lfdevs/mesa-for-android-container.git"
-# the drivers get installed in their own prefix so nothing the distro owns get
-# overwritten, that way one build works on every distro
+# Separate prefix avoids overwriting distro Mesa files.
 INSTALL_PREFIX="/opt/mesa-freedreno"
 
-# how the ARM32 build get done:
-#   cross - run an arm-linux-gnueabihf toolchain natively on whatever cpu the
-#           machine has, nothing is emulated so it take about as long as the
-#           aarch64 build
-#   qemu  - the old way, a whole arm32 container under qemu user mode
-#           emulation, kept as a fallback because it need no cross toolchain
-# KVM can't speed the qemu way up, it is not an emulator, and the arm64 github
-# runners (Cobalt 100 / Neoverse N2) can't execute 32 bit arm code at all
+# cross: native arm-linux-gnueabihf build; qemu: Docker fallback (arm64 CI can't run arm32).
 ARM32_BUILD_MODE="${MESA_FREEDRENO_ARM32_MODE:-cross}"
 ARM32_CROSS_TRIPLE="arm-linux-gnueabihf"
 
-# gallium freedreno (Fryzek's KGSL backend) gives native opengl, vulkan
-# freedreno (Turnip) gives native vulkan. llvmpipe is left out on purpose:
-# it would pin a libLLVM version and the distro's own mesa already provide
-# software rendering for the --nogpu fallback
-# every build path share this list so the arm32 build can't drift away from
-# the aarch64 one
-# shellcheck disable=SC2054 # the commas belong to the meson option values
+# Shared across all build paths. llvmpipe is skipped so we don't pin libLLVM.
+# shellcheck disable=SC2054
 MESON_OPTIONS=(
 	"--prefix=$INSTALL_PREFIX"
 	--libdir=lib
@@ -55,10 +42,7 @@ MESON_OPTIONS=(
 	-Dlmsensors=disabled
 	-Dandroid-libbacktrace=disabled
 	-Dbuildtype=release
-	# the only two dependency that would fall back to a wrap are libarchive and
-	# libxml2, and both are optional and only feed the freedreno decode tools,
-	# which -Dtools never turn on. without this meson pull a libarchive tarball
-	# off wrapdb and configure a libxml2 subproject for nothing
+	# Skip unused optional wraps (libarchive, libxml2).
 	--wrap-mode=nofallback
 )
 
@@ -89,8 +73,6 @@ if [ -z "${MESA_FREEDRENO_TAG}" ]; then
 	exit 1
 fi
 
-# the release assets and the pin inside enable-hw-acceleration drop the
-# "mesa-" prefix, so mesa-26.3.0-devel-20260824 becomes 26.3.0-devel-20260824
 MESA_FREEDRENO_VERSION="${MESA_FREEDRENO_TAG#mesa-}"
 
 case "$ARM32_BUILD_MODE" in
@@ -141,7 +123,6 @@ parse_arguments() {
 	log_info "Using tag: $MESA_FREEDRENO_TAG (version $MESA_FREEDRENO_VERSION)"
 
 	if [ $# -eq 0 ]; then
-		# No arguments - build for aarch64 only
 		BUILD_ARCHITECTURES=(aarch64)
 		log_info "No architecture specified - building for aarch64"
 	elif [ $# -eq 1 ]; then
@@ -184,11 +165,18 @@ prepare_mesa() {
 	fi
 
 	log_info "Cloning $MESA_GIT_URL at $MESA_FREEDRENO_TAG..."
-	# every patch this project used to carry is already in this fork, so there
-	# is nothing to apply on top of it anymore
 	git clone --depth 1 --branch "$MESA_FREEDRENO_TAG" "$MESA_GIT_URL" mesa
 
 	cd mesa
+
+	# Fall back to Mesa's wrap only when system wayland-protocols is too old.
+	local wl_req
+	wl_req="$(sed -n "s/.*dependency('wayland-protocols', *version *: *'>= *\([0-9.]*\)'.*/\1/p" meson.build | head -1)"
+	if [ -n "$wl_req" ] && command -v pkg-config >/dev/null 2>&1 && ! pkg-config --atleast-version="$wl_req" wayland-protocols 2>/dev/null; then
+		log_info "System wayland-protocols is older than $wl_req; using bundled wrap"
+		MESON_OPTIONS+=(--force-fallback-for=wayland-protocols)
+	fi
+
 	log_success "Mesa source prepared ($(git describe --tags --always))"
 }
 
@@ -216,16 +204,15 @@ build_aarch64() {
 
 	log_info "Configuring Mesa with meson..."
 
-	# Setup ccache
 	if [ -n "${CCACHE_DIR}" ]; then
 		export CCACHE_DIR
 		log_info "Using ccache directory: $CCACHE_DIR"
 	fi
 
-	CC="ccache gcc" CXX="ccache g++" meson setup "$build_dir" "${MESON_OPTIONS[@]}"
+	CC="ccache gcc" CXX="ccache g++" meson setup "$build_dir" "${MESON_OPTIONS[@]}" || return 1
 
 	log_info "Building Mesa..."
-	ninja -C "$build_dir" -j "$(nproc)"
+	ninja -C "$build_dir" -j "$(nproc)" || return 1
 
 	log_success "Build completed for aarch64"
 }
@@ -238,8 +225,6 @@ build_arm32() {
 	fi
 }
 
-# meson need to be told which toolchain to use and what the target cpu is,
-# everything else is the same option list the aarch64 build use
 write_arm32_cross_file() {
 	local cross_file="$1"
 	local c_compiler cpp_compiler pkgconfig_bin exe_wrapper_line=""
@@ -253,12 +238,7 @@ write_arm32_cross_file() {
 		cpp_compiler="'${ARM32_CROSS_TRIPLE}-g++'"
 	fi
 
-	# the armhf .pc files live in /usr/lib/<triple>/pkgconfig. ubuntu noble
-	# don't package a pkg-config-<triple> wrapper at all, the triplet symlink
-	# only come inside pkgconf:armhf which is itself an arm32 binary, so use
-	# the wrapper when the distro do ship one and plain pkg-config otherwise.
-	# either way pkg_config_libdir below is what keep the lookup off the
-	# native libraries
+	# Ubuntu Noble lacks pkg-config-<triple>; pkg_config_libdir below isolates armhf.
 	if command -v "${ARM32_CROSS_TRIPLE}-pkg-config" >/dev/null 2>&1; then
 		pkgconfig_bin="${ARM32_CROSS_TRIPLE}-pkg-config"
 	else
@@ -266,13 +246,13 @@ write_arm32_cross_file() {
 		log_info "${ARM32_CROSS_TRIPLE}-pkg-config not found, using pkg-config with pkg_config_libdir pinned to the armhf dirs"
 	fi
 
-	# nothing in this build config is supposed to run what it just compiled,
-	# but if mesa ever does, qemu user mode run that one binary instead of the
-	# whole build failing
+	# Allows Meson to run arm32 helper binaries if needed.
 	if command -v qemu-arm-static >/dev/null 2>&1; then
 		exe_wrapper_line="exe_wrapper = '$(command -v qemu-arm-static)'"
+	elif command -v qemu-arm >/dev/null 2>&1; then
+		exe_wrapper_line="exe_wrapper = '$(command -v qemu-arm)'"
 	else
-		log_warning "qemu-arm-static not found, meson will fail if it need to run an arm32 binary"
+		log_warning "qemu-arm not found, meson will fail if it need to run an arm32 binary"
 	fi
 
 	cat >"$cross_file" <<-EOF
@@ -285,8 +265,7 @@ write_arm32_cross_file() {
 		${exe_wrapper_line}
 
 		[properties]
-		# without this pkg-config would search the native dirs first and hand
-		# back the host's own 64 bit libraries
+		# Prevent pkg-config from picking native 64-bit libs.
 		pkg_config_libdir = ['/usr/lib/${ARM32_CROSS_TRIPLE}/pkgconfig', '/usr/share/pkgconfig']
 
 		[host_machine]
@@ -328,10 +307,10 @@ build_arm32_cross() {
 	cat "$cross_file"
 
 	log_info "Configuring Mesa with meson..."
-	meson setup "$build_dir" --cross-file "$cross_file" "${MESON_OPTIONS[@]}"
+	meson setup "$build_dir" --cross-file "$cross_file" "${MESON_OPTIONS[@]}" || return 1
 
 	log_info "Building Mesa..."
-	ninja -C "$build_dir" -j "$(nproc)"
+	ninja -C "$build_dir" -j "$(nproc)" || return 1
 
 	log_success "Build completed for ARM32"
 }
@@ -347,13 +326,11 @@ build_arm32_qemu() {
 
 	log_info "Creating ARM32 build container..."
 
-	# Create Dockerfile for ARM32 build
 	cat >Dockerfile.arm32 <<'EOF'
 FROM arm32v7/ubuntu:24.04
 
 ENV DEBIAN_FRONTEND=noninteractive
 
-# Install dependencies
 RUN sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources && \
     apt-get update && \
     apt-get build-dep -y mesa && \
@@ -385,33 +362,25 @@ EOF
 			set -e
 			cd /build/mesa
 
-			# Configure ccache
 			ccache --max-size=2G
 			ccache --zero-stats
 
-			# Configure Mesa
 			CC='ccache gcc' CXX='ccache g++' meson setup build-arm ${MESON_OPTIONS[*]}
 
-			# Build
 			ninja -C build-arm -j \$(nproc)
 
-			# Install to temporary directory (do this inside Docker)
 			DESTDIR=/build/mesa/install-arm meson install -C build-arm
 
-			# Show ccache stats
 			ccache --show-stats
 
-			# Fix permissions so host can access files
 			chmod -R 777 /build/mesa/install-arm
 		"
 
 	log_success "ARM32 build completed successfully"
 
-	# Cleanup
 	rm -f Dockerfile.arm32
 }
 
-# Check the paths used by pdrun and the Vulkan loader before creating the archive.
 verify_package() {
 	local arch="$1"
 	local prefix="${2}${INSTALL_PREFIX}"
@@ -467,8 +436,7 @@ package_architecture() {
 
 	cd "$WORKDIR/mesa"
 
-	# the qemu path already ran meson install inside the container, everything
-	# else install straight from it's build directory
+	# QEMU builds already ran meson install inside Docker.
 	if [ "$arch" = "arm" ] && [ "$ARM32_BUILD_MODE" = "qemu" ]; then
 		log_info "Copying ARM32 installation from the Docker build..."
 		if [ -d "$WORKDIR/mesa/install-arm" ]; then
@@ -486,9 +454,8 @@ package_architecture() {
 		log_success "Packaged Mesa installation for $arch"
 	fi
 
-	# enable-hw-acceleration point VK_ICD_FILENAMES at
-	# freedreno_icd.<termux arch>.json, meson names the file after the build
-	# machine cpu (armv7l and so on) so add an alias when they don't match
+	# Alias Meson's CPU-named ICD (e.g. armv7l) to freedreno_icd.<arch>.json
+	# so enable-hw-acceleration finds it.
 	local icd_dir="${package_dir}${INSTALL_PREFIX}/share/vulkan/icd.d"
 	local expected_icd="${icd_dir}/freedreno_icd.${arch}.json"
 	if [ ! -f "$expected_icd" ]; then
@@ -516,7 +483,7 @@ create_package() {
 
 	cd "$package_dir"
 
-	# Drop obsolete paths if this version was built previously.
+	# Drop stale files when rebuilding the same version.
 	zip -r -FS "$WORKDIR/${package_name}.zip" . || return 1
 
 	if [ -f "$WORKDIR/${package_name}.zip" ]; then

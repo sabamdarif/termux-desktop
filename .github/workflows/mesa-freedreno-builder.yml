@@ -93,7 +93,7 @@ jobs:
         # "Build Mesa Freedreno (Turnip + Fryzek's KGSL) / aarch64" instead
         name: ${{ matrix.arch }}
         needs: validate-inputs
-        runs-on: ubuntu-24.04-arm
+        runs-on: ubuntu-26.04-arm
         strategy:
             fail-fast: false
             matrix:
@@ -128,12 +128,24 @@ jobs:
               run: |
                   set -e
                   sudo sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
-                  # the runner only list arm64, armhf come out of the same ports archive
+                  # Ubuntu 26.04 serves arm64 from archive.ubuntu.com, but armhf stays on ports.ubuntu.com.
+                  suite=$(. /etc/os-release && echo "$VERSION_CODENAME")
                   if grep -q '^Architectures:' /etc/apt/sources.list.d/ubuntu.sources; then
-                    sudo sed -i 's/^Architectures:.*/Architectures: arm64 armhf/' /etc/apt/sources.list.d/ubuntu.sources
+                    sudo sed -i 's/^Architectures:.*/Architectures: arm64/' /etc/apt/sources.list.d/ubuntu.sources
+                  else
+                    sudo sed -i '/^Signed-By:/a Architectures: arm64' /etc/apt/sources.list.d/ubuntu.sources
                   fi
+                  sudo tee /etc/apt/sources.list.d/armhf-ports.sources >/dev/null <<EOF
+                  Types: deb
+                  URIs: http://ports.ubuntu.com/ubuntu-ports
+                  Suites: ${suite} ${suite}-updates ${suite}-backports ${suite}-security
+                  Components: main universe restricted multiverse
+                  Architectures: armhf
+                  Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+                  EOF
                   sudo dpkg --add-architecture armhf
                   cat /etc/apt/sources.list.d/ubuntu.sources
+                  cat /etc/apt/sources.list.d/armhf-ports.sources
                   sudo apt update
 
                   # the cross toolchain, plus the tools that run on the runner cpu.
@@ -146,7 +158,7 @@ jobs:
                   sudo apt install -y \
                     crossbuild-essential-armhf \
                     pkgconf \
-                    qemu-user-static \
+                    qemu-user \
                     git ccache \
                     ninja-build patchelf unzip curl \
                     python3-pip python3-mako python3-lxml python3-rnc2rng flex bison \
@@ -241,7 +253,7 @@ jobs:
         concurrency:
             group: mesa-freedreno-publish-${{ needs.validate-inputs.outputs.mesa_freedreno_version }}
             cancel-in-progress: false
-        runs-on: ubuntu-24.04-arm
+        runs-on: ubuntu-latest
         steps:
             - name: Checkout repository
               uses: actions/checkout@v7
