@@ -58,7 +58,7 @@ termux_step_host_build() (
 		"libclang-$llvm-dev" "libclang-cpp$llvm-dev" libdrm-dev libdrm2 spirv-tools-dev spirv-tools-headers
 
 	mkdir -p bin
-	cat > bin/llvm-config <<- EOF
+	cat >bin/llvm-config <<-EOF
 		#!/bin/sh
 		case "\$1" in
 			--libdir) printf '%s\n' '$host_deps/usr/lib/llvm-$llvm/lib' ;;

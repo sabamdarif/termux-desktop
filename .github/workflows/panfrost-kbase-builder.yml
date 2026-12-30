@@ -1,0 +1,201 @@
+name: Build Panfrost-kbase
+on:
+    push:
+        branches:
+            - main
+        paths:
+            - ".github/workflows/*panfrost*.yml"
+            - ".github/scripts/panfrost/**"
+    pull_request:
+        paths:
+            - ".github/workflows/*panfrost*.yml"
+            - ".github/scripts/panfrost/**"
+    workflow_dispatch:
+        inputs:
+            tag:
+                description: "Published upstream mali-panfrost tag"
+                type: string
+                required: true
+                default: v1.4.0-kbase-egl
+            publish:
+                description: "Publish the release and advance the installer pin if configured"
+                type: boolean
+                default: false
+    workflow_call:
+        inputs:
+            tag:
+                type: string
+                required: true
+            publish:
+                type: boolean
+                default: false
+
+permissions:
+    contents: read
+
+env:
+    RE_RELEASE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, 're-release') }}
+
+concurrency:
+    group: panfrost-${{ inputs.tag || github.ref }}-${{ inputs.publish || false }}
+    cancel-in-progress: false
+
+jobs:
+    resolve:
+        runs-on: ubuntu-latest
+        outputs:
+            tag: ${{ steps.release.outputs.tag }}
+            release_tag: ${{ steps.release.outputs.release_tag }}
+            prerelease: ${{ steps.release.outputs.prerelease }}
+            complete: ${{ steps.release.outputs.complete }}
+            publish: ${{ steps.release.outputs.publish }}
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  persist-credentials: false
+            - name: Resolve the published driver tag
+              id: release
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  UPSTREAM_TAG: ${{ inputs.tag }}
+                  PUBLISH: ${{ inputs.publish || false }}
+              run: |
+                  set -euo pipefail
+                  if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+                    PUBLISH="$RE_RELEASE"
+                  fi
+                  if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+                    PUBLISH=false
+                  fi
+                  tag=${UPSTREAM_TAG:-$(.github/scripts/panfrost/release.sh pin)}
+                  .github/scripts/panfrost/release.sh resolve "$tag" "$PUBLISH" "$RE_RELEASE" >> "$GITHUB_OUTPUT"
+
+    source:
+        needs: resolve
+        if: needs.resolve.outputs.complete != 'true'
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  persist-credentials: false
+            - name: Install source preparation dependencies
+              run: .github/scripts/panfrost/build.sh install-ci-dependencies source
+            - name: Prepare the upstream mali-panfrost source and wraps
+              env:
+                  UPSTREAM_TAG: ${{ needs.resolve.outputs.tag }}
+              run: .github/scripts/panfrost/build.sh prepare "$UPSTREAM_TAG" "$RUNNER_TEMP/panfrost"
+            - uses: actions/upload-artifact@v7
+              with:
+                  name: ${{ needs.resolve.outputs.release_tag }}-source
+                  path: |
+                      ${{ runner.temp }}/panfrost/mesa-source.tar.gz
+                      ${{ runner.temp }}/panfrost/provenance.tar.gz
+                  if-no-files-found: error
+                  compression-level: 0
+                  retention-days: 3
+
+    build:
+        needs: [resolve, source]
+        name: ${{ matrix.target }}
+        runs-on: ubuntu-latest
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - target: termux-aarch64
+                      abi: termux
+                    - target: termux-arm
+                      abi: termux
+                    - target: linux-glibc-aarch64
+                      abi: linux
+                    - target: linux-glibc-armhf
+                      abi: linux
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  persist-credentials: false
+            - name: Checkout termux-packages
+              if: matrix.abi == 'termux'
+              uses: actions/checkout@v7
+              with:
+                  repository: termux/termux-packages
+                  path: termux-packages
+                  persist-credentials: false
+            - uses: actions/download-artifact@v8
+              with:
+                  name: ${{ needs.resolve.outputs.release_tag }}-source
+                  path: ${{ runner.temp }}/panfrost
+            - name: Install build dependencies
+              env:
+                  TARGET_ABI: ${{ matrix.abi }}
+              run: .github/scripts/panfrost/build.sh install-ci-dependencies "$TARGET_ABI"
+            - name: Inject the Panfrost recipe and source
+              if: matrix.abi == 'termux'
+              env:
+                  UPSTREAM_TAG: ${{ needs.resolve.outputs.tag }}
+                  TARGET: ${{ matrix.target }}
+              run: .github/scripts/panfrost/build.sh prepare-termux "$UPSTREAM_TAG" "$RUNNER_TEMP/panfrost" "$TARGET" "$GITHUB_WORKSPACE/termux-packages"
+            - name: Load Docker image
+              if: matrix.abi == 'termux'
+              working-directory: termux-packages
+              run: ./scripts/run-docker.sh true
+            - name: Build Termux package
+              if: matrix.abi == 'termux'
+              working-directory: termux-packages
+              env:
+                  TARGET: ${{ matrix.target }}
+              run: ./scripts/run-docker.sh -d ./build-package.sh -I -C -a "${TARGET#termux-}" panfrost-kbase
+            - name: Package the Termux driver
+              if: matrix.abi == 'termux'
+              env:
+                  UPSTREAM_TAG: ${{ needs.resolve.outputs.tag }}
+                  TARGET: ${{ matrix.target }}
+              run: .github/scripts/panfrost/build.sh package-termux "$UPSTREAM_TAG" "$RUNNER_TEMP/panfrost" "$TARGET" "$GITHUB_WORKSPACE/termux-packages"
+            - uses: docker/setup-qemu-action@v4
+              if: matrix.abi == 'linux'
+              with:
+                  platforms: arm64,arm
+            - name: Build and verify the Linux driver
+              if: matrix.abi == 'linux'
+              env:
+                  UPSTREAM_TAG: ${{ needs.resolve.outputs.tag }}
+                  TARGET_ABI: ${{ matrix.abi }}
+                  TARGET: ${{ matrix.target }}
+              run: .github/scripts/panfrost/build.sh "$TARGET_ABI" "$UPSTREAM_TAG" "$RUNNER_TEMP/panfrost" "$TARGET"
+            - uses: actions/upload-artifact@v7
+              with:
+                  name: ${{ needs.resolve.outputs.release_tag }}-driver-${{ matrix.target }}
+                  path: ${{ runner.temp }}/panfrost/dist/${{ needs.resolve.outputs.release_tag }}-${{ matrix.target }}.zip
+                  if-no-files-found: error
+                  compression-level: 0
+
+    publish:
+        needs: [resolve, build]
+        if: |
+            always() && needs.resolve.result == 'success' && needs.resolve.outputs.publish == 'true' &&
+            (needs.build.result == 'success' || (needs.build.result == 'skipped' && needs.resolve.outputs.complete == 'true'))
+        concurrency:
+            group: panfrost-publish-${{ needs.resolve.outputs.release_tag }}
+            cancel-in-progress: false
+        permissions:
+            contents: write
+        runs-on: ubuntu-latest
+        env:
+            GH_TOKEN: ${{ github.token }}
+            UPSTREAM_TAG: ${{ needs.resolve.outputs.tag }}
+            PRERELEASE: ${{ needs.resolve.outputs.prerelease }}
+            DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        steps:
+            - uses: actions/checkout@v7
+            - uses: actions/download-artifact@v8
+              if: needs.resolve.outputs.complete != 'true'
+              with:
+                  pattern: ${{ needs.resolve.outputs.release_tag }}-driver-*
+                  merge-multiple: true
+                  path: ${{ runner.temp }}/drivers
+            - name: Publish the verified set
+              if: needs.resolve.outputs.complete != 'true'
+              run: .github/scripts/panfrost/release.sh publish "$UPSTREAM_TAG" "$PRERELEASE" "$RUNNER_TEMP/drivers" "$RE_RELEASE"
+            - name: Advance the installer pin
+              if: github.event_name != 'push' && needs.resolve.outputs.prerelease == 'false'
+              run: .github/scripts/panfrost/release.sh promote "$UPSTREAM_TAG" "$DEFAULT_BRANCH"

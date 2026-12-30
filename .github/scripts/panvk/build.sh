@@ -177,9 +177,8 @@ function build_linux() {
 	# The printf corrections apply to both ARM ABIs and to either libc.
 	apply_compatibility_patch "$script_dir/termux/0003-fix-kbase-dmabuf-log-format.patch"
 
-	# Signed, date-pinned Debian package indices keep the target compiler
-	# runtime, headers, and shared libraries within the same glibc baseline.
-	local snapshot=20260601T000000Z
+	# Debian Bookworm keeps the target compiler runtime, headers, and shared
+	# libraries within the glibc 2.36 baseline.
 	local sysroot="$work/sysroot"
 	local packages=(
 		g++ libdrm-dev libdisplay-info-dev zlib1g-dev libx11-dev libx11-xcb-dev
@@ -194,8 +193,9 @@ function build_linux() {
 			IFS=,
 			echo "${packages[*]}"
 		)" bookworm "$sysroot" \
-		"deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/$snapshot/ bookworm main" \
-		"deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/$snapshot/ bookworm-backports main"
+		"deb https://deb.debian.org/debian bookworm main" \
+		"deb https://deb.debian.org/debian bookworm-updates main" \
+		"deb https://deb.debian.org/debian bookworm-backports main"
 
 	# Debian's absolute libm.so symlink escapes the sysroot during linking.
 	# Falling back to libm.a pulls in errno@GLIBC_PRIVATE.
@@ -240,7 +240,7 @@ MESON
 	meson compile -C linux-build
 	local icd=(linux-build/src/panfrost/vulkan/panfrost_icd.*.json)
 	[[ ${#icd[@]} == 1 && -f "${icd[0]}" ]]
-	jq --arg snapshot "$snapshot" '. + {debian_snapshot: $snapshot, glibc_min: "2.36"}' \
+	jq '. + {debian_suite: "bookworm", glibc_min: "2.36"}' \
 		provenance/SOURCE.json >provenance/linux.json
 	mv provenance/linux.json provenance/SOURCE.json
 	"$script_dir/package.sh" "$tag" "$target" "${icd[0]}" \
