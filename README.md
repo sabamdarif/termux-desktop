@@ -302,6 +302,9 @@ Special thanks to:
 - [catppuccin](https://github.com/catppuccin)
 - [MastaG/mesa-turnip-ppa](https://github.com/MastaG/mesa-turnip-ppa)
 - [lfdevs/mesa-for-android-container](https://github.com/lfdevs/mesa-for-android-container)
+- [zenithblue-oss/panvk-kbase-android](https://github.com/zenithblue-oss/panvk-kbase-android)
+- [JimVulkan/mali-panfrost](https://github.com/JimVulkan/mali-panfrost)
+- [anZxKr/mali-panfrost](https://github.com/anZxKr/mali-panfrost)
 - [agnostic-apollo/Android-Docs](https://github.com/agnostic-apollo/Android-Docs)
 
 ---

@@ -1,0 +1,189 @@
+name: Driver Builder (Reusable)
+on:
+    workflow_call:
+        inputs:
+            driver:
+                description: "Driver name under .github/scripts/drivers/"
+                type: string
+                required: true
+            tag:
+                description: "Upstream driver tag (defaults to driver pin/default)"
+                type: string
+                required: false
+                default: ""
+            publish:
+                description: "Publish the verified release and advance the installer pin if configured"
+                type: boolean
+                required: false
+                default: false
+
+permissions:
+    contents: read
+
+env:
+    RE_RELEASE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, 're-release') }}
+
+jobs:
+    resolve:
+        runs-on: ubuntu-latest
+        outputs:
+            tag: ${{ steps.release.outputs.tag }}
+            release_tag: ${{ steps.release.outputs.release_tag }}
+            prerelease: ${{ steps.release.outputs.prerelease }}
+            complete: ${{ steps.release.outputs.complete }}
+            publish: ${{ steps.release.outputs.publish }}
+            matrix: ${{ steps.release.outputs.matrix }}
+            needs_source_deps: ${{ steps.release.outputs.needs_source_deps }}
+            termux_package: ${{ steps.release.outputs.termux_package }}
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  persist-credentials: false
+            - name: Resolve the driver tag and build matrix
+              id: release
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  DRIVER: ${{ inputs.driver }}
+                  UPSTREAM_TAG: ${{ inputs.tag }}
+                  PUBLISH: ${{ inputs.publish || false }}
+              run: |
+                  set -euo pipefail
+                  if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+                    PUBLISH="$RE_RELEASE"
+                  fi
+                  if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+                    PUBLISH=false
+                  fi
+                  tag=${UPSTREAM_TAG:-$(.github/scripts/drivers/release.sh "$DRIVER" pin)}
+                  .github/scripts/drivers/release.sh "$DRIVER" resolve "$tag" "$PUBLISH" "$RE_RELEASE" >> "$GITHUB_OUTPUT"
+
+    source:
+        needs: resolve
+        if: needs.resolve.outputs.complete != 'true'
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  persist-credentials: false
+            - name: Install source preparation dependencies
+              if: needs.resolve.outputs.needs_source_deps == 'true'
+              env:
+                  DRIVER: ${{ inputs.driver }}
+              run: .github/scripts/drivers/build.sh "$DRIVER" install-ci-dependencies source
+            - name: Prepare the upstream driver source
+              env:
+                  DRIVER: ${{ inputs.driver }}
+                  UPSTREAM_TAG: ${{ needs.resolve.outputs.tag }}
+              run: .github/scripts/drivers/build.sh "$DRIVER" prepare "$UPSTREAM_TAG" "$RUNNER_TEMP/$DRIVER"
+            - uses: actions/upload-artifact@v7
+              with:
+                  name: ${{ needs.resolve.outputs.release_tag }}-source
+                  path: |
+                      ${{ runner.temp }}/${{ inputs.driver }}/mesa-source.tar.gz
+                      ${{ runner.temp }}/${{ inputs.driver }}/provenance.tar.gz
+                  if-no-files-found: error
+                  compression-level: 0
+                  retention-days: 3
+
+    build:
+        needs: [resolve, source]
+        name: ${{ matrix.target }}
+        runs-on: ubuntu-latest
+        strategy:
+            fail-fast: false
+            matrix:
+                include: ${{ fromJSON(needs.resolve.outputs.matrix) }}
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  persist-credentials: false
+            - name: Checkout termux-packages
+              if: matrix.abi == 'termux'
+              uses: actions/checkout@v7
+              with:
+                  repository: termux/termux-packages
+                  path: termux-packages
+                  persist-credentials: false
+            - uses: actions/download-artifact@v8
+              with:
+                  name: ${{ needs.resolve.outputs.release_tag }}-source
+                  path: ${{ runner.temp }}/${{ inputs.driver }}
+            - name: Install build dependencies
+              env:
+                  DRIVER: ${{ inputs.driver }}
+                  TARGET_ABI: ${{ matrix.abi }}
+              run: .github/scripts/drivers/build.sh "$DRIVER" install-ci-dependencies "$TARGET_ABI"
+            - name: Inject the Termux recipe and source
+              if: matrix.abi == 'termux'
+              env:
+                  DRIVER: ${{ inputs.driver }}
+                  UPSTREAM_TAG: ${{ needs.resolve.outputs.tag }}
+                  TARGET: ${{ matrix.target }}
+              run: .github/scripts/drivers/build.sh "$DRIVER" prepare-termux "$UPSTREAM_TAG" "$RUNNER_TEMP/$DRIVER" "$TARGET" "$GITHUB_WORKSPACE/termux-packages"
+            - name: Load Docker image
+              if: matrix.abi == 'termux'
+              working-directory: termux-packages
+              run: ./scripts/run-docker.sh true
+            - name: Build Termux package
+              if: matrix.abi == 'termux'
+              working-directory: termux-packages
+              env:
+                  TARGET: ${{ matrix.target }}
+                  TERMUX_PKG: ${{ needs.resolve.outputs.termux_package }}
+              run: ./scripts/run-docker.sh -d ./build-package.sh -I -C -a "${TARGET#termux-}" "$TERMUX_PKG"
+            - name: Package the Termux driver
+              if: matrix.abi == 'termux'
+              env:
+                  DRIVER: ${{ inputs.driver }}
+                  UPSTREAM_TAG: ${{ needs.resolve.outputs.tag }}
+                  TARGET: ${{ matrix.target }}
+              run: .github/scripts/drivers/build.sh "$DRIVER" package-termux "$UPSTREAM_TAG" "$RUNNER_TEMP/$DRIVER" "$TARGET" "$GITHUB_WORKSPACE/termux-packages"
+            - uses: docker/setup-qemu-action@v4
+              if: matrix.abi == 'linux'
+              with:
+                  platforms: arm64,arm
+            - name: Build and verify the Linux driver
+              if: matrix.abi == 'linux'
+              env:
+                  DRIVER: ${{ inputs.driver }}
+                  UPSTREAM_TAG: ${{ needs.resolve.outputs.tag }}
+                  TARGET: ${{ matrix.target }}
+              run: .github/scripts/drivers/build.sh "$DRIVER" linux "$UPSTREAM_TAG" "$RUNNER_TEMP/$DRIVER" "$TARGET"
+            - uses: actions/upload-artifact@v7
+              with:
+                  name: ${{ needs.resolve.outputs.release_tag }}-driver-${{ matrix.target }}
+                  path: ${{ runner.temp }}/${{ inputs.driver }}/dist/${{ matrix.asset }}
+                  if-no-files-found: error
+                  compression-level: 0
+
+    publish:
+        needs: [resolve, build]
+        if: |
+            always() && needs.resolve.result == 'success' && needs.resolve.outputs.publish == 'true' &&
+            (needs.build.result == 'success' || (needs.build.result == 'skipped' && needs.resolve.outputs.complete == 'true'))
+        concurrency:
+            group: ${{ inputs.driver }}-publish-${{ needs.resolve.outputs.release_tag }}
+            cancel-in-progress: false
+        permissions:
+            contents: write
+        runs-on: ubuntu-latest
+        env:
+            GH_TOKEN: ${{ github.token }}
+            DRIVER: ${{ inputs.driver }}
+            UPSTREAM_TAG: ${{ needs.resolve.outputs.tag }}
+            PRERELEASE: ${{ needs.resolve.outputs.prerelease }}
+            DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        steps:
+            - uses: actions/checkout@v7
+            - uses: actions/download-artifact@v8
+              if: needs.resolve.outputs.complete != 'true'
+              with:
+                  pattern: ${{ needs.resolve.outputs.release_tag }}-driver-*
+                  merge-multiple: true
+                  path: ${{ runner.temp }}/drivers
+            - name: Publish the verified set
+              if: needs.resolve.outputs.complete != 'true'
+              run: .github/scripts/drivers/release.sh "$DRIVER" publish "$UPSTREAM_TAG" "$PRERELEASE" "$RUNNER_TEMP/drivers" "$RE_RELEASE"
+            - name: Advance the installer pin
+              if: github.event_name != 'push' && needs.resolve.outputs.prerelease == 'false'
+              run: .github/scripts/drivers/release.sh "$DRIVER" promote "$UPSTREAM_TAG" "$DEFAULT_BRANCH"

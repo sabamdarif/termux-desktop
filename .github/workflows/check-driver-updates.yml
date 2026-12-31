@@ -1,0 +1,64 @@
+name: Check for driver updates
+on:
+    schedule:
+        - cron: "17 */6 * * *"
+    workflow_dispatch:
+        inputs:
+            driver:
+                description: "Driver to check for upstream updates"
+                type: choice
+                default: all
+                options:
+                    - all
+                    - panvk
+                    - panfrost
+                    - mesa-freedreno
+
+permissions:
+    contents: read
+
+jobs:
+    discover:
+        runs-on: ubuntu-latest
+        outputs:
+            builds: ${{ steps.releases.outputs.builds }}
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  persist-credentials: false
+            - name: Find unpublished driver releases
+              id: releases
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  SELECTED_DRIVER: ${{ inputs.driver || 'all' }}
+              run: |
+                  set -euo pipefail
+                  if [[ "$SELECTED_DRIVER" == all ]]; then
+                    drivers=(panvk panfrost mesa-freedreno)
+                  else
+                    drivers=("$SELECTED_DRIVER")
+                  fi
+                  builds='[]'
+                  for driver in "${drivers[@]}"; do
+                    tags=$(.github/scripts/drivers/release.sh "$driver" discover)
+                    echo "$driver: $tags"
+                    builds=$(jq -cn --argjson acc "$builds" --arg driver "$driver" --argjson tags "$tags" \
+                      '$acc + [$tags[] | {driver: $driver, tag: .}]')
+                  done
+                  echo "builds=$builds" >> "$GITHUB_OUTPUT"
+
+    build:
+        needs: discover
+        if: needs.discover.outputs.builds != '[]'
+        name: ${{ matrix.driver }} (${{ matrix.tag }})
+        permissions:
+            contents: write
+        strategy:
+            fail-fast: false
+            matrix:
+                include: ${{ fromJSON(needs.discover.outputs.builds) }}
+        uses: ./.github/workflows/_driver-builder.yml
+        with:
+            driver: ${{ matrix.driver }}
+            tag: ${{ matrix.tag }}
+            publish: true

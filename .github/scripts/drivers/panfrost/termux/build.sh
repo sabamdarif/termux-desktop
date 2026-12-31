@@ -1,37 +1,43 @@
 # shellcheck shell=bash disable=SC2034
-# Adapted from lfdevs's package recipe in termux/termux-packages#33780.
-# The builder supplies Mesa with the tagged PanVK patch series already applied.
 
-TERMUX_PKG_HOMEPAGE="https://github.com/zenithblue-oss/panvk-kbase-android"
-TERMUX_PKG_DESCRIPTION="Standalone open Mesa PanVK Vulkan driver communicating directly with Android proprietary mali_kbase"
+TERMUX_PKG_HOMEPAGE="https://github.com/anZxKr/mali-panfrost"
+TERMUX_PKG_DESCRIPTION="Standalone Mesa Panfrost OpenGL/EGL/GLX driver communicating directly with Android proprietary mali_kbase"
 TERMUX_PKG_LICENSE="MIT"
-TERMUX_PKG_LICENSE_FILE="docs/license.rst"
+TERMUX_PKG_LICENSE_FILE="LICENSE"
 TERMUX_PKG_MAINTAINER="@termux"
-TERMUX_PKG_API_LEVEL=28
-TERMUX_PKG_VERSION="@PANVK_VERSION@"
+TERMUX_PKG_API_LEVEL=29
+TERMUX_PKG_VERSION="@DRIVER_VERSION@"
 TERMUX_PKG_SRCURL="file:///home/builder/termux-packages/mesa-termux.tar.gz"
-TERMUX_PKG_SHA256="@PANVK_MESA_SHA256@"
-export MESA_GIT_SHA1_OVERRIDE="@PANVK_MESA_GIT_SHA1@"
+TERMUX_PKG_SHA256="@DRIVER_MESA_SHA256@"
+export MESA_GIT_SHA1_OVERRIDE="@DRIVER_MESA_GIT_SHA1@"
 TERMUX_PKG_AUTO_UPDATE=false
-TERMUX_PKG_DEPENDS="libandroid-shmem, libc++, libdrm, libwayland, libx11, libxshmfence, vulkan-loader-generic, zlib"
+TERMUX_PKG_DEPENDS="libandroid-shmem, libc++, libdrm, libglvnd, libwayland, libx11, libxext, libxfixes, libxshmfence, libxxf86vm, zlib"
 TERMUX_PKG_BUILD_DEPENDS="libwayland-cross-scanner, libwayland-protocols, llvm, spirv-llvm-translator, spirv-tools, xorgproto"
 TERMUX_PKG_EXCLUDED_ARCHES="i686, x86_64"
 
 TERMUX_PKG_EXTRA_CONFIGURE_ARGS="
--Dplatforms=wayland,x11
--Dgallium-drivers=
--Dvulkan-drivers=panfrost
--Dpanfrost-kmds=kbase
+--wrap-mode=nofallback
+-Dplatforms=x11,wayland
+-Dgallium-drivers=panfrost
+-Dvulkan-drivers=
+-Dvulkan-layers=
+-Dtools=
+-Dvideo-codecs=
+-Degl=enabled
+-Dglvnd=enabled
+-Dglvnd-vendor-name=mesa
+-Dgles1=disabled
+-Dgles2=enabled
+-Dopengl=true
+-Dglx=dri
+-Dgbm=disabled
+-Dxlib-lease=disabled
 -Dexpat=disabled
 -Dxmlconfig=disabled
--Dxlib-lease=disabled
--Degl=disabled
--Dgles1=disabled
--Dgles2=disabled
--Dopengl=false
--Dglx=disabled
--Dgbm=disabled
 -Dlibunwind=disabled
+-Dlmsensors=disabled
+-Dperfetto=false
+-Dandroid-libbacktrace=disabled
 -Dzstd=disabled
 "
 
@@ -46,7 +52,7 @@ TERMUX_PKG_EXTRA_CONFIGURE_ARGS+="
 # Host compiler settings are scoped to this hook's subshell.
 # shellcheck disable=SC2030
 termux_step_host_build() (
-	# PanVK's internal shaders need native code generators from this Mesa revision.
+	# Panfrost's internal OpenCL helper kernels need native code generators from this Mesa revision.
 	local host_deps="$TERMUX_PKG_HOSTBUILD_DIR/ubuntu_packages"
 	local host_lib
 	host_lib="$host_deps/usr/lib/$(gcc -dumpmachine)"
@@ -83,9 +89,9 @@ termux_step_host_build() (
 
 	$TERMUX_MESON setup build "$TERMUX_PKG_SRCDIR" \
 		--buildtype=release \
-		-Dgallium-drivers= \
-		-Dvulkan-drivers=panfrost \
-		-Dpanfrost-kmds=kbase \
+		--wrap-mode=nofallback \
+		-Dgallium-drivers=panfrost \
+		-Dvulkan-drivers= \
 		-Dplatforms= \
 		-Dglx=disabled \
 		-Degl=disabled \
@@ -93,6 +99,8 @@ termux_step_host_build() (
 		-Dopengl=false \
 		-Dgles1=disabled \
 		-Dgles2=disabled \
+		-Dexpat=disabled \
+		-Dxmlconfig=disabled \
 		-Dmesa-clc=enabled \
 		-Dprecomp-compiler=enabled \
 		-Dllvm=enabled \
@@ -108,5 +116,12 @@ termux_step_host_build() (
 termux_step_pre_configure() {
 	termux_setup_wayland_cross_pkg_config_wrapper
 	export PATH="$TERMUX_PKG_HOSTBUILD_DIR/bin:$PATH"
-	LDFLAGS+=" -landroid-shmem"
+	CFLAGS+=" -D_FILE_OFFSET_BITS=64"
+	CXXFLAGS+=" -D_FILE_OFFSET_BITS=64"
+	LDFLAGS+=" -Wl,--undefined-version -llog -lsync -landroid-shmem"
+}
+
+termux_step_post_make_install() {
+	ln -sf libEGL_mesa.so "${TERMUX_PREFIX}/lib/libEGL_mesa.so.0"
+	ln -sf libGLX_mesa.so "${TERMUX_PREFIX}/lib/libGLX_mesa.so.0"
 }
